@@ -103,6 +103,8 @@ proc add(a: int, b: int) -> int { return a + b; }               // proc_decl
 func helper(x: long) -> long;                                    // func_decl: DECLARATION ONLY, ends in ';'
 native proc fast(__reg(d0) a: int) -> int { ... }                // native_proc_decl
 native func ext(x: int) -> int;                                  // native_func_decl
+inline proc add(a: int, b: int) -> int { return a + b; }         // inline_proc_decl (soft hint)
+inline native proc neg(__reg(d0) x: int) -> int { ... }          // inline_native_proc_decl
 interrupt vbl_tick(0) -> void { ... }                            // interrupt_decl, index literal 0-15
 ```
 
@@ -111,6 +113,11 @@ interrupt vbl_tick(0) -> void { ... }                            // interrupt_de
 - Accepted type names come from the type table in `hasc/ast.py`, including `byte`/`word`/`int`/`long`,
   sized `i8`/`u8`/`i16`/`u16`/`i32`/`u32`, and Amiga aliases (`UBYTE`, `WORD`, `ULONG`, `APTR`, ...).
   Grep `hasc/ast.py` for the exact accepted set rather than guessing.
+- `inline` is declaration-only (no call-site keyword). Soft hint: bodies with more than 32 statements
+  (`MAX_INLINE_STMTS` in `hasc/inline_planner.py`), direct recursion, unsafe asm (`rts`/`rte`/`unlk`/
+  `jmp`/`jsr`/`bsr`), nested inline sites, or calls from a `native` caller fall back to `jsr` with a
+  warning. Fully expanded sites omit the out-of-line body (kept for `public`, `jsr` fallback, or
+  top-level `asm`).
 - `interrupt` procs are `jsr`'d subroutines of one auto-installed master VBlank ISR, enabled with
   `starti(N);` and disabled with `endi(N);`. `TakeSystem()` must be called before the first `starti()`.
 

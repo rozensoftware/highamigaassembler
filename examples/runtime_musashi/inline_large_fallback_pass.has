@@ -1,0 +1,63 @@
+// Musashi: oversized inline proc falls back to jsr but still runs correctly.
+// PASS MMIO: 0x00100004, FAIL MMIO: 0x00100000
+
+code runtime_inline_fallback:
+    asm {
+        jsr run_test
+        stop #$2700
+    }
+
+    // 40 local stmts → over MAX_INLINE_STMTS (32); soft fallback to jsr.
+    inline proc big_sum() -> int {
+        var v0: int = 0;
+        var v1: int = 1;
+        var v2: int = 2;
+        var v3: int = 3;
+        var v4: int = 4;
+        var v5: int = 5;
+        var v6: int = 6;
+        var v7: int = 7;
+        var v8: int = 8;
+        var v9: int = 9;
+        var v10: int = 10;
+        var v11: int = 11;
+        var v12: int = 12;
+        var v13: int = 13;
+        var v14: int = 14;
+        var v15: int = 15;
+        var v16: int = 16;
+        var v17: int = 17;
+        var v18: int = 18;
+        var v19: int = 19;
+        var v20: int = 20;
+        var v21: int = 21;
+        var v22: int = 22;
+        var v23: int = 23;
+        var v24: int = 24;
+        var v25: int = 25;
+        var v26: int = 26;
+        var v27: int = 27;
+        var v28: int = 28;
+        var v29: int = 29;
+        var v30: int = 30;
+        var v31: int = 31;
+        var v32: int = 32;
+        var v33: int = 33;
+        var v34: int = 34;
+        var v35: int = 35;
+        var v36: int = 36;
+        var v37: int = 37;
+        var v38: int = 38;
+        var v39: int = 39;
+        return v0 + v39;
+    }
+
+    proc run_test() -> int {
+        var s: int = big_sum();
+        if (s == 39) {
+            asm "move.l #1,$00100004";
+            return 0;
+        }
+        asm "move.l #1,$00100000";
+        return 1;
+    }

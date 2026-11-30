@@ -1,0 +1,34 @@
+// Musashi: early return inside inlined body; caller continues correctly.
+// PASS MMIO: 0x00100004, FAIL MMIO: 0x00100000
+
+code runtime_inline_early:
+    asm {
+        jsr run_test
+        stop #$2700
+    }
+
+    inline proc clamp(x: int) -> int {
+        if (x < 0) {
+            return 0;
+        }
+        if (x > 100) {
+            return 100;
+        }
+        return x;
+    }
+
+    proc run_test() -> int {
+        var a: int = clamp(-5);
+        var b: int = clamp(50);
+        var c: int = clamp(200);
+        if (a == 0) {
+            if (b == 50) {
+                if (c == 100) {
+                    asm "move.l #1,$00100004";
+                    return 0;
+                }
+            }
+        }
+        asm "move.l #1,$00100000";
+        return 1;
+    }

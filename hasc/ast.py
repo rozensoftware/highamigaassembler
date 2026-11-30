@@ -98,6 +98,7 @@ class Proc:
     rettype: Optional[str]
     body: List[Any]
     native: bool = False  # True if 'native' keyword is used (no stack frame)
+    inline: bool = False  # Soft hint: expand at call sites when safe (codegen)
 
 
 @dataclass

@@ -1,0 +1,30 @@
+// Musashi: inline proc params + return value used by caller.
+// PASS MMIO: 0x00100004, FAIL MMIO: 0x00100000
+
+code runtime_inline_params:
+    asm {
+        jsr run_test
+        stop #$2700
+    }
+
+    inline proc add(a: int, b: int) -> int {
+        return a + b;
+    }
+
+    inline proc mul_add(__reg(d0) x: int, y: int) -> int {
+        var t: int = x * y;
+        return t + 1;
+    }
+
+    proc run_test() -> int {
+        var s: int = add(20, 22);
+        var m: int = mul_add(6, 7);
+        if (s == 42) {
+            if (m == 43) {
+                asm "move.l #1,$00100004";
+                return 0;
+            }
+        }
+        asm "move.l #1,$00100000";
+        return 1;
+    }

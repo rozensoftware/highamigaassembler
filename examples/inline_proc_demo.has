@@ -1,0 +1,31 @@
+// Demo: soft `inline proc` call-site expansion (no jsr at eligible sites).
+// Compile: .venv/bin/python3 -m hasc.cli examples/inline_proc_demo.has -o tmp/inline_proc_demo.s
+
+data d:
+    acc = 0
+
+code demo:
+    asm {
+        jsr main
+        rts
+    }
+
+    inline proc add(a: int, b: int) -> int {
+        return a + b;
+    }
+
+    inline proc clamp(x: int) -> int {
+        if (x < 0) {
+            return 0;
+        }
+        if (x > 100) {
+            return 100;
+        }
+        return x;
+    }
+
+    proc main() -> void {
+        var s: int = add(20, 22);
+        var c: int = clamp(s);
+        acc = c;
+    }

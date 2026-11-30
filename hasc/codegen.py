@@ -6,6 +6,7 @@ from . import ast
 from . import codegen_utils
 from . import codegen_indexed_address
 from . import indexed_address
+from . import inline_planner
 from .macro_expander import MacroExpander
 from .asm_substitution import substitute_asm_vars
 from .register_allocator import RegisterAllocator
@@ -36,6 +37,7 @@ class CodeGen:
         self.node_lines = node_lines if node_lines is not None else {}
         self.source_lines = source_lines if source_lines is not None else []
         self.proc_sigs = self._build_proc_signatures(module)
+        self.procs_by_name = self._build_procs_by_name(module)
         self.array_dims = self._build_array_dimensions(module)
         self.macro_expander = MacroExpander(module, ast, self._normalize_expr)
         self.macros = self.macro_expander.macros  # Keep compatibility with existing call sites
@@ -55,6 +57,18 @@ class CodeGen:
         self.dbra_depth = 0  # Nesting depth of active dbra/DBcc counters (Repeat/Countdown/for fast path); share d7
         # Optional live local -> Dn map for for-loop induction register promotion (Phase 2c).
         self.induction_regs = {}
+        # Soft `inline proc` support (codegen-time expansion; AST is not mutated).
+        self.warnings = []
+        self._inline_warned = set()  # (name, reason) — emit at most once per pair
+        self._inline_sites_by_proc = {}  # caller_name -> list of site plans
+        self._current_inline_sites = []
+        self._consumed_inline_site_ids = set()
+        self._inline_depth = 0
+        self._inline_exit = None
+        self._inline_proc = None
+        self._inline_is_void = True
+        # Filled at start of gen(): inline procs whose labeled body can be skipped.
+        self._omit_inline_outlines = set()
 
     def _fail(self, message: str):
         """Abort codegen with a clear, user-facing error."""
@@ -495,6 +509,16 @@ class CodeGen:
 
         return sigs
 
+    def _build_procs_by_name(self, module: ast.Module):
+        """Map implemented proc names to ``ast.Proc`` nodes (for inline expansion)."""
+        procs = {}
+        for item in module.items:
+            if isinstance(item, ast.CodeSection):
+                for it in item.items:
+                    if isinstance(it, ast.Proc):
+                        procs[it.name] = it
+        return procs
+
     @staticmethod
     def _global_elem_size_and_signed(var):
         """Return ('b'|'w'|'l', signed) for a data/bss GlobalVarDecl.
@@ -734,6 +758,22 @@ class CodeGen:
     def emit(self, s=""):
         self.lines.append(s)
 
+    def _format_coded_line(self, sub: str, indent: str = "    ") -> str:
+        """Apply statement indent to a code line, keeping bare labels at column 0.
+
+        Needed so soft-inlined bodies returned from ``_emit_expr`` do not turn
+        ``endifN:`` / ``inl_*_exitN:`` into indented (still usually legal, but
+        ugly and inconsistent with direct ``self.emit`` label paths).
+        """
+        stripped = sub.lstrip()
+        if re.match(r'^[A-Za-z_.$][A-Za-z0-9_.$]*:', stripped):
+            return stripped
+        if sub.startswith(indent):
+            return sub
+        if not stripped:
+            return ""
+        return indent + stripped
+
     def _emit_source_line_comment(self, stmt, indent=""):
         """--annotate aid: emit '; L{n}: {source text}' for stmt if a line is known."""
         if not self.annotate:
@@ -830,9 +870,199 @@ class CodeGen:
 
         collect_locals(proc.body)
 
+        # Reserve frame slots for soft-inlined callees (non-native callers only).
+        # Nested inlining is forbidden in v1 — only top-level caller body sites.
+        inline_sites = []
+        if not proc.native:
+            for site_id, callee_name in enumerate(self._walk_inline_call_names(proc.body)):
+                callee = self.procs_by_name.get(callee_name)
+                if callee is None:
+                    continue
+                ok, _reason = inline_planner.can_inline_proc(callee)
+                if not ok:
+                    continue
+                param_slots = {}
+                local_map = {}
+                overlay_locals = []
+
+                for p in callee.params:
+                    offset += 4
+                    if offset & 3:
+                        offset += (4 - (offset & 3))
+                    slot_name = f"__inl{site_id}_{p.name}"
+                    locals_info.append((slot_name, p.ptype, offset))
+                    param_slots[p.name] = (slot_name, p.ptype, offset)
+                    overlay_locals.append((p.name, p.ptype, offset))
+
+                def collect_callee_locals(stmts, claimed):
+                    nonlocal offset
+                    for stmt in stmts:
+                        if isinstance(stmt, ast.VarDecl):
+                            if stmt.name in claimed:
+                                continue
+                            claimed.add(stmt.name)
+                            size = ast.type_size(stmt.vtype) if stmt.vtype else 4
+                            offset += size
+                            if offset & 1:
+                                offset += 1
+                            renamed = f"__inl{site_id}_{stmt.name}"
+                            locals_info.append((renamed, stmt.vtype, offset))
+                            local_map[stmt.name] = renamed
+                            overlay_locals.append((stmt.name, stmt.vtype, offset))
+                        elif isinstance(stmt, ast.ForLoop):
+                            if stmt.var not in claimed:
+                                claimed.add(stmt.var)
+                                size = 4
+                                offset += size
+                                if offset & 1:
+                                    offset += 1
+                                renamed = f"__inl{site_id}_{stmt.var}"
+                                locals_info.append((renamed, 'int', offset))
+                                local_map[stmt.var] = renamed
+                                overlay_locals.append((stmt.var, 'int', offset))
+                            collect_callee_locals(stmt.body, claimed)
+                        elif isinstance(stmt, (ast.While, ast.DoWhile, ast.RepeatLoop,
+                                               ast.CountdownLoop, ast.Loop)):
+                            collect_callee_locals(stmt.body, claimed)
+                        elif isinstance(stmt, ast.If):
+                            collect_callee_locals(stmt.then_body, claimed)
+                            if stmt.else_body:
+                                collect_callee_locals(stmt.else_body, claimed)
+
+                # Param names already claimed so locals don't collide in overlay.
+                claimed = set(param_slots.keys())
+                collect_callee_locals(callee.body, claimed)
+
+                inline_sites.append({
+                    'site_id': site_id,
+                    'callee_name': callee_name,
+                    'param_slots': param_slots,
+                    'local_map': local_map,
+                    'overlay_locals': overlay_locals,
+                })
+
+        self._inline_sites_by_proc[proc.name] = inline_sites
+
         # Round up offset to maintain alignment
         total_local_size = (offset + 3) & ~3  # Align to 4 bytes
         return params, locals_info, total_local_size, saved_reg_params
+
+    def _walk_inline_call_names(self, stmts):
+        """Yield callee names for inline-eligible call sites in emit/analyze order.
+
+        Walk matches ``_emit_stmt`` / ``_emit_expr`` evaluation order: arguments
+        before the call itself; macros are expanded then walked. Only names where
+        ``can_inline_proc`` succeeds are yielded (keeps analyze/emit counters aligned).
+        """
+        for name in self._walk_call_names(stmts):
+            callee = self.procs_by_name.get(name)
+            if callee is None:
+                continue
+            ok, _ = inline_planner.can_inline_proc(callee)
+            if ok:
+                yield name
+
+    def _walk_call_names(self, stmts):
+        """Depth-first yield of Call / CallStmt / proc-MacroCall names (args first)."""
+        for stmt in stmts or []:
+            yield from self._walk_call_names_in_stmt(stmt)
+
+    def _walk_call_names_in_stmt(self, stmt):
+        if stmt is None:
+            return
+        if isinstance(stmt, ast.CallStmt):
+            for arg in stmt.args or []:
+                yield from self._walk_call_names_in_expr(arg)
+            yield stmt.name
+            return
+        if isinstance(stmt, ast.MacroCall):
+            for arg in stmt.args or []:
+                yield from self._walk_call_names_in_expr(arg)
+            if stmt.name in self.macros:
+                macro = self.macros[stmt.name]
+                expanded = self.macro_expander.expand_macro(macro, stmt.args or [])
+                yield from self._walk_call_names(expanded)
+            else:
+                # Implicit call without `call` keyword
+                yield stmt.name
+            return
+        if isinstance(stmt, ast.VarDecl):
+            yield from self._walk_call_names_in_expr(stmt.init_expr)
+            return
+        if isinstance(stmt, ast.Assign):
+            yield from self._walk_call_names_in_expr(stmt.expr)
+            yield from self._walk_call_names_in_expr(stmt.target)
+            return
+        if isinstance(stmt, ast.CompoundAssign):
+            yield from self._walk_call_names_in_expr(stmt.expr)
+            return
+        if isinstance(stmt, ast.Return):
+            yield from self._walk_call_names_in_expr(stmt.expr)
+            return
+        if isinstance(stmt, ast.ExprStmt):
+            yield from self._walk_call_names_in_expr(stmt.expr)
+            return
+        if isinstance(stmt, ast.If):
+            yield from self._walk_call_names_in_expr(stmt.cond)
+            yield from self._walk_call_names(stmt.then_body)
+            yield from self._walk_call_names(stmt.else_body or [])
+            return
+        if isinstance(stmt, ast.While):
+            yield from self._walk_call_names_in_expr(stmt.cond)
+            yield from self._walk_call_names(stmt.body)
+            return
+        if isinstance(stmt, ast.DoWhile):
+            yield from self._walk_call_names(stmt.body)
+            yield from self._walk_call_names_in_expr(stmt.cond)
+            return
+        if isinstance(stmt, ast.ForLoop):
+            yield from self._walk_call_names_in_expr(stmt.start)
+            yield from self._walk_call_names_in_expr(stmt.end)
+            yield from self._walk_call_names_in_expr(stmt.step)
+            yield from self._walk_call_names(stmt.body)
+            return
+        if isinstance(stmt, ast.RepeatLoop):
+            yield from self._walk_call_names_in_expr(stmt.count)
+            yield from self._walk_call_names(stmt.body)
+            return
+        if isinstance(stmt, ast.CountdownLoop):
+            yield from self._walk_call_names_in_expr(stmt.count)
+            yield from self._walk_call_names_in_expr(stmt.until_cond)
+            yield from self._walk_call_names(stmt.body)
+            return
+        if isinstance(stmt, ast.Loop):
+            yield from self._walk_call_names(stmt.body)
+            return
+
+    def _walk_call_names_in_expr(self, expr):
+        if expr is None:
+            return
+        expr = self._normalize_expr(expr)
+        if isinstance(expr, ast.Call):
+            for arg in expr.args or []:
+                yield from self._walk_call_names_in_expr(arg)
+            yield expr.name
+            return
+        if isinstance(expr, ast.BinOp):
+            yield from self._walk_call_names_in_expr(expr.left)
+            yield from self._walk_call_names_in_expr(expr.right)
+            return
+        if isinstance(expr, ast.UnaryOp):
+            yield from self._walk_call_names_in_expr(expr.operand)
+            return
+        if isinstance(expr, ast.ArrayAccess):
+            for idx in expr.indices or []:
+                yield from self._walk_call_names_in_expr(idx)
+            return
+        if isinstance(expr, ast.MemberAccess):
+            yield from self._walk_call_names_in_expr(expr.base)
+            return
+        if isinstance(expr, ast.SetReg):
+            yield from self._walk_call_names_in_expr(expr.value)
+            return
+        if isinstance(expr, (ast.PreIncr, ast.PreDecr, ast.PostIncr, ast.PostDecr)):
+            yield from self._walk_call_names_in_expr(expr.operand)
+            return
 
     def _substitute_asm_vars(self, asm_content, params, locals_info, frame_reg="a6"):
         """Substitute @varname references in asm blocks with actual addresses/registers.
@@ -852,6 +1082,122 @@ class CodeGen:
             self.extern_vars,
             frame_reg,
             self._fail,
+        )
+
+    def _begin_inline_sites(self, proc_name: str):
+        """Reset per-caller inline site consumption for emit."""
+        self._current_inline_sites = self._inline_sites_by_proc.get(proc_name, [])
+        self._consumed_inline_site_ids = set()
+
+    def _consume_inline_site(self, callee_name: str):
+        """Take the next unused reserved site for ``callee_name`` (not strict FIFO).
+
+        Emit may expand an outer call before its args (``f(g())``), while analyze
+        walks args-first; matching by name among unused sites keeps both aligned.
+        """
+        for site in self._current_inline_sites:
+            if site['site_id'] in self._consumed_inline_site_ids:
+                continue
+            if site['callee_name'] == callee_name:
+                self._consumed_inline_site_ids.add(site['site_id'])
+                return site
+        return None
+
+    def _inline_fallback_reason(self, callee, *, depth_blocked: bool = False) -> str:
+        if depth_blocked:
+            return "nested inline not expanded (v1)"
+        ok, reason = inline_planner.can_inline_proc(callee)
+        if not ok and reason:
+            return reason
+        return "no reserved inline site (e.g. native caller or nested)"
+
+    def _warn_inline_fallback(self, callee_name: str, reason: str):
+        key = (callee_name, reason)
+        if key in self._inline_warned:
+            return
+        self._inline_warned.add(key)
+        self.warnings.append(
+            f"inline proc '{callee_name}' will not be inlined: {reason}"
+        )
+
+    def _emit_inline_expansion(self, callee, args, site, caller_params, caller_locals,
+                              indent, frame_reg="a6"):
+        """Emit inlined body for ``callee`` at ``site``. Leaves result in d0 if non-void.
+
+        Returns a list of assembly lines (does not touch ``self.lines`` directly so it
+        can be used from both statement and expression call paths).
+
+        The inlined body sees only ``site['overlay_locals']`` (callee params/locals),
+        not the caller's locals — so a callee global is not shadowed by a same-named
+        caller local.
+        """
+        saved_lines = self.lines
+        self.lines = []
+
+        self.emit(indent + f"; inline {callee.name}")
+
+        # Evaluate arguments into reserved param slots (caller scope).
+        for i, param in enumerate(callee.params):
+            if i >= len(args):
+                break
+            slot_name, ptype, offset = site['param_slots'][param.name]
+            arg_code = self._emit_expr(
+                args[i], caller_params, caller_locals, "d0", "d1",
+                target_type=ptype, frame_reg=frame_reg,
+            )
+            for l in arg_code:
+                for sub in str(l).splitlines():
+                    self.emit(self._format_coded_line(sub, indent))
+            self.emit(indent + f"move.l d0,{self._frame_offset(offset, frame_reg)}  ; {slot_name}")
+
+        overlay = list(site['overlay_locals'])
+        exit_label = self._next_label(f"inl_{callee.name}_exit")
+        is_void = (callee.rettype == 'void')
+
+        prev_depth = self._inline_depth
+        prev_exit = self._inline_exit
+        prev_proc = self._inline_proc
+        prev_void = self._inline_is_void
+        self._inline_depth += 1
+        self._inline_exit = exit_label
+        self._inline_proc = callee
+        self._inline_is_void = is_void
+        try:
+            for stmt in callee.body:
+                self._emit_stmt(stmt, [], overlay, callee, indent, is_void, frame_reg=frame_reg)
+            self.emit(f"{exit_label}:")
+        finally:
+            self._inline_depth = prev_depth
+            self._inline_exit = prev_exit
+            self._inline_proc = prev_proc
+            self._inline_is_void = prev_void
+
+        result = self.lines
+        self.lines = saved_lines
+        return result
+
+    def _try_inline_call(self, name, args, params, locals_info, indent, frame_reg="a6"):
+        """Attempt soft inline expansion. Returns list of lines, or None to use jsr."""
+        callee = self.procs_by_name.get(name)
+        if callee is None or not getattr(callee, 'inline', False):
+            return None
+
+        if self._inline_depth > 0:
+            self._warn_inline_fallback(name, self._inline_fallback_reason(callee, depth_blocked=True))
+            return None
+
+        ok, reason = inline_planner.can_inline_proc(callee)
+        if not ok:
+            self._warn_inline_fallback(name, reason or "not eligible")
+            return None
+
+        site = self._consume_inline_site(name)
+        if site is None:
+            self._warn_inline_fallback(name, self._inline_fallback_reason(callee))
+            return None
+
+        return self._emit_inline_expansion(
+            callee, args or [], site, params, locals_info, indent, frame_reg=frame_reg,
         )
 
     def _lower_indexed_address(self, base_reg, index_reg, stride, displacement=0,
@@ -2181,6 +2527,15 @@ class CodeGen:
                     self._fail(f"Undefined variable '{name}' in pre-decrement expression")
             return code
         if isinstance(expr, ast.Call):
+            # Soft inline expansion (no jsr / no frame save around the body).
+            inline_code = self._try_inline_call(
+                expr.name, expr.args, params, locals_info, "    ", frame_reg=frame_reg,
+            )
+            if inline_code is not None:
+                if reg_left != "d0":
+                    inline_code = list(inline_code) + [f"    move.l d0,{reg_left}"]
+                return inline_code
+
             # Check if callee has a known signature with register parameters
             code = []
             callee_params = self.proc_sigs.get(expr.name)
@@ -2441,7 +2796,7 @@ class CodeGen:
         code = self._emit_expr(arg, params, locals_info, "d0", "d1", frame_reg=frame_reg)
         for l in code:
             for sub in str(l).splitlines():
-                lines.append(sub if sub.startswith(indent) else indent + sub)
+                lines.append(self._format_coded_line(sub, indent))
         lines.append(f"{indent}move.l d0,-(a7)")
         return lines
 
@@ -2794,7 +3149,7 @@ class CodeGen:
             code = self._emit_expr(stmt.expr, params, locals_info, reg_left="d1", target_type=vtype, frame_reg=frame_reg)
             for l in code:
                 for sub in str(l).splitlines():
-                    self.emit(sub if sub.startswith(indent) else indent + sub)
+                    self.emit(self._format_coded_line(sub, indent))
             self.emit(indent + f"{instr}{suffix} d1,{ea}")
             return True
         return False
@@ -2899,7 +3254,7 @@ class CodeGen:
             code = self._emit_expr(expr.right, params, locals_info, "d0", "d1", target_type=None, frame_reg=frame_reg)
             for l in code:
                 for sub in str(l).splitlines():
-                    self.emit(sub if sub.startswith(indent) else indent + sub)
+                    self.emit(self._format_coded_line(sub, indent))
             self.emit(indent + f"cmp.l #{const_val},d0")
         else:
             unsigned = (
@@ -2909,14 +3264,14 @@ class CodeGen:
             code = self._emit_expr(expr.left, params, locals_info, "d0", "d1", target_type=None, frame_reg=frame_reg)
             for l in code:
                 for sub in str(l).splitlines():
-                    self.emit(sub if sub.startswith(indent) else indent + sub)
+                    self.emit(self._format_coded_line(sub, indent))
             if isinstance(expr.right, ast.Number):
                 self.emit(indent + f"cmp.l #{expr.right.value},d0")
             else:
                 code = self._emit_expr(expr.right, params, locals_info, "d1", "d2", target_type=None, frame_reg=frame_reg)
                 for l in code:
                     for sub in str(l).splitlines():
-                        self.emit(sub if sub.startswith(indent) else indent + sub)
+                        self.emit(self._format_coded_line(sub, indent))
                 self.emit(indent + "cmp.l d1,d0")
 
         mnemonic = self._dbcc_mnemonic(op, unsigned=unsigned)
@@ -3029,7 +3384,7 @@ class CodeGen:
                         code = self._emit_expr(stmt.init_expr, params, locals_info, "d0", target_type=vtype, frame_reg=frame_reg)
                         for l in code:
                             for sub in str(l).splitlines():
-                                self.emit(sub if sub.startswith(indent) else indent + sub)
+                                self.emit(self._format_coded_line(sub, indent))
                         self.emit(indent + f"move{suffix} d0,{self._frame_offset(offset, frame_reg)}")
                 else:
                     self._fail(f"Internal error: local variable '{stmt.name}' not found in locals_info (variable resolution failure)")
@@ -3063,7 +3418,7 @@ class CodeGen:
                     code = self._emit_expr(stmt.expr, params, locals_info, "d0", target_type=base_type, frame_reg=frame_reg)
                     for l in code:
                         for sub in str(l).splitlines():
-                            self.emit(sub if sub.startswith(indent) else indent + sub)
+                            self.emit(self._format_coded_line(sub, indent))
 
                     # Load pointer from parameter or local
                     if param_obj:
@@ -3101,7 +3456,7 @@ class CodeGen:
                         rhs = self._emit_expr(stmt.expr, params, locals_info, "d0", "d2", frame_reg=frame_reg)
                         for l in rhs:
                             for sub in str(l).splitlines():
-                                self.emit(sub if sub.startswith(indent) else indent + sub)
+                                self.emit(self._format_coded_line(sub, indent))
 
                         # CRITICAL FIX: For pointer variables (local or parameter), ALWAYS reload
                         # from memory. We cannot trust that a0 contains a valid value because:
@@ -3121,7 +3476,7 @@ class CodeGen:
                                 ptr_code = self._emit_expr(ptr_operand, params, locals_info, "a0", "d1", target_type=None, frame_reg=frame_reg)
                                 for l in ptr_code:
                                     for sub in str(l).splitlines():
-                                        self.emit(sub if sub.startswith(indent) else indent + sub)
+                                        self.emit(self._format_coded_line(sub, indent))
                                 if ptr_code and "a0" not in ptr_code[-1]:
                                     self.emit(indent + f"move.l d0,a0")
                         else:
@@ -3129,7 +3484,7 @@ class CodeGen:
                             ptr_code = self._emit_expr(ptr_operand, params, locals_info, "a0", "d1", target_type=None, frame_reg=frame_reg)
                             for l in ptr_code:
                                 for sub in str(l).splitlines():
-                                    self.emit(sub if sub.startswith(indent) else indent + sub)
+                                    self.emit(self._format_coded_line(sub, indent))
                             # Move result to a0 if not already there
                             if ptr_code and "a0" not in ptr_code[-1]:
                                 self.emit(indent + f"move.l d0,a0")
@@ -3184,7 +3539,7 @@ class CodeGen:
                             rhs = self._emit_expr(stmt.expr, params, locals_info, "d0", "d2", frame_reg=frame_reg)
                             for l in rhs:
                                 for sub in str(l).splitlines():
-                                    self.emit(sub if sub.startswith(indent) else indent + sub)
+                                    self.emit(self._format_coded_line(sub, indent))
                             # Store directly at absolute field label
                             self.emit(indent + f"move{suffix} d0,{name}_{field}")
 
@@ -3212,7 +3567,7 @@ class CodeGen:
                             rhs = self._emit_expr(stmt.expr, params, locals_info, "d0", "d2", frame_reg=frame_reg)
                             for l in rhs:
                                 for sub in str(l).splitlines():
-                                    self.emit(sub if sub.startswith(indent) else indent + sub)
+                                    self.emit(self._format_coded_line(sub, indent))
                             store_code = codegen_indexed_address.emit_struct_array_store(
                                 self,
                                 struct_name,
@@ -3238,7 +3593,7 @@ class CodeGen:
                     rhs_code = self._emit_expr(stmt.expr, params, locals_info, "d0", "d2", frame_reg=frame_reg)
                     for l in rhs_code:
                         for sub in str(l).splitlines():
-                            self.emit(sub if sub.startswith(indent) else indent + sub)
+                            self.emit(self._format_coded_line(sub, indent))
 
                     # Only global arrays supported currently
                     # Determine element size
@@ -3324,7 +3679,7 @@ class CodeGen:
                             code = self._emit_expr(stmt.expr, params, locals_info, "d0", target_type=vtype, frame_reg=frame_reg)
                             for l in code:
                                 for sub in str(l).splitlines():
-                                    self.emit(sub if sub.startswith(indent) else indent + sub)
+                                    self.emit(self._format_coded_line(sub, indent))
                             self.emit(indent + f"move{suffix} d0,{-offset}({frame_reg})")
                     else:
                         # Global or extern variable assignment
@@ -3338,7 +3693,7 @@ class CodeGen:
                                 code = self._emit_expr(stmt.expr, params, locals_info, "d0", frame_reg=frame_reg)
                                 for l in code:
                                     for sub in str(l).splitlines():
-                                        self.emit(sub if sub.startswith(indent) else indent + sub)
+                                        self.emit(self._format_coded_line(sub, indent))
                                 self.emit(indent + f"move{suffix} d0,{target_name}")
                         elif isinstance(target_name, str) and target_name in self.extern_vars:
                             size_code = self.extern_vars.get(target_name, {'size': 'l', 'signed': False})['size']
@@ -3346,7 +3701,7 @@ class CodeGen:
                             code = self._emit_expr(stmt.expr, params, locals_info, "d0", frame_reg=frame_reg)
                             for l in code:
                                 for sub in str(l).splitlines():
-                                    self.emit(sub if sub.startswith(indent) else indent + sub)
+                                    self.emit(self._format_coded_line(sub, indent))
                             self.emit(indent + f"move{suffix} d0,{target_name}")
                         else:
                             self.emit(indent + f"; assign to unknown target {target_name}")
@@ -3369,7 +3724,7 @@ class CodeGen:
                     code = self._emit_expr(compound_expr, params, locals_info, reg_left="d0", reg_right="d1", target_type=vtype, frame_reg=frame_reg)
                     for l in code:
                         for sub in str(l).splitlines():
-                            self.emit(sub if sub.startswith(indent) else indent + sub)
+                            self.emit(self._format_coded_line(sub, indent))
                     self.emit(indent + f"move{suffix} d0,{ea}")
                     return
 
@@ -3381,7 +3736,7 @@ class CodeGen:
                 code = self._emit_expr(stmt.expr, params, locals_info, reg_left="d1", target_type=vtype, frame_reg=frame_reg)
                 for l in code:
                     for sub in str(l).splitlines():
-                        self.emit(sub if sub.startswith(indent) else indent + sub)
+                        self.emit(self._format_coded_line(sub, indent))
 
                 # Load current value into d0
                 self.emit(indent + f"move{suffix} {ea},d0")
@@ -3416,7 +3771,7 @@ class CodeGen:
                     code = self._emit_expr(compound_expr, params, locals_info, reg_left="d0", reg_right="d1", frame_reg=frame_reg)
                     for l in code:
                         for sub in str(l).splitlines():
-                            self.emit(sub if sub.startswith(indent) else indent + sub)
+                            self.emit(self._format_coded_line(sub, indent))
                     self.emit(indent + f"move{suffix} d0,{target}")
                     return
                 if self._try_emit_compound_rmw(stmt, target, suffix, indent, params, locals_info, None, frame_reg):
@@ -3424,7 +3779,7 @@ class CodeGen:
                 code = self._emit_expr(stmt.expr, params, locals_info, reg_left="d1", frame_reg=frame_reg)
                 for l in code:
                     for sub in str(l).splitlines():
-                        self.emit(sub if sub.startswith(indent) else indent + sub)
+                        self.emit(self._format_coded_line(sub, indent))
                 self.emit(indent + f"move{suffix} {target},d0")
                 op_map = {'+=': 'add', '-=': 'sub', '&=': 'and', '|=': 'or', '^=': 'eor'}
                 instr = op_map.get(stmt.op, 'add')
@@ -3437,7 +3792,11 @@ class CodeGen:
                 code = self._emit_expr(stmt.expr, params, locals_info, "d0", "d1", target_type=proc.rettype, frame_reg=frame_reg)
                 for l in code:
                     for sub in str(l).splitlines():
-                        self.emit(sub if sub.startswith(indent) else indent + sub)
+                        self.emit(self._format_coded_line(sub, indent))
+            # Soft-inlined body: early exit via bra to the expansion exit label (no unlk/rts).
+            if self._inline_depth > 0 and self._inline_exit is not None:
+                self.emit(indent + f"bra {self._inline_exit}")
+                return
             # Skip epilogue for native functions (no stack frame to restore)
             if not proc.native:
                 # epilogue: restore a4 if we saved it in the frame
@@ -3518,13 +3877,13 @@ class CodeGen:
                 # Optimized path: direct branch comparison
                 for l in opt_code:
                     for sub in str(l).splitlines():
-                        self.emit(sub if sub.startswith(indent) else indent + sub)
+                        self.emit(self._format_coded_line(sub, indent))
             else:
                 # Fallback: evaluate condition and test
                 code = self._emit_expr(stmt.cond, params, locals_info, "d0", frame_reg=frame_reg)
                 for l in code:
                     for sub in str(l).splitlines():
-                        self.emit(sub if sub.startswith(indent) else indent + sub)
+                        self.emit(self._format_coded_line(sub, indent))
                 self.emit(indent + "tst.l d0")
                 self.emit(indent + f"beq {else_label}")
 
@@ -3557,13 +3916,13 @@ class CodeGen:
                 # Optimized: direct branch comparison
                 for l in opt_code:
                     for sub in str(l).splitlines():
-                        self.emit(sub if sub.startswith(indent) else indent + sub)
+                        self.emit(self._format_coded_line(sub, indent))
             else:
                 # Fallback: evaluate and test
                 code = self._emit_expr(stmt.cond, params, locals_info, "d0", frame_reg=frame_reg)
                 for l in code:
                     for sub in str(l).splitlines():
-                        self.emit(sub if sub.startswith(indent) else indent + sub)
+                        self.emit(self._format_coded_line(sub, indent))
 
                 self.emit(indent + "tst.l d0")
                 self.emit(indent + f"beq {end_label}")
@@ -3625,13 +3984,13 @@ class CodeGen:
                 # Optimized: direct branch comparison (jump back to start if condition is true)
                 for l in opt_code:
                     for sub in str(l).splitlines():
-                        self.emit(sub if sub.startswith(indent) else indent + sub)
+                        self.emit(self._format_coded_line(sub, indent))
             else:
                 # Fallback: evaluate and test
                 code = self._emit_expr(stmt.cond, params, locals_info, "d0", frame_reg=frame_reg)
                 for l in code:
                     for sub in str(l).splitlines():
-                        self.emit(sub if sub.startswith(indent) else indent + sub)
+                        self.emit(self._format_coded_line(sub, indent))
 
                 self.emit(indent + "tst.l d0")
                 self.emit(indent + f"bne {start_label}")
@@ -3696,7 +4055,7 @@ class CodeGen:
                 code = self._emit_expr(stmt.start, params, locals_info, live_ind_reg, target_type=vtype, frame_reg=frame_reg)
                 for l in code:
                     for sub in str(l).splitlines():
-                        self.emit(sub if sub.startswith(indent) else indent + sub)
+                        self.emit(self._format_coded_line(sub, indent))
 
                 nested = self._dbra_loop_enter(indent)
                 self.emit(indent + f"; for {stmt.var} = ... -> dbra + induction {live_ind_reg}, {live_count} iteration(s)")
@@ -3751,7 +4110,7 @@ class CodeGen:
             code = self._emit_expr(stmt.start, params, locals_info, init_dest, target_type=vtype, frame_reg=frame_reg)
             for l in code:
                 for sub in str(l).splitlines():
-                    self.emit(sub if sub.startswith(indent) else indent + sub)
+                    self.emit(self._format_coded_line(sub, indent))
             if not ind_reg:
                 self.emit(indent + f"move{suffix} d0,{frame_ea}")
 
@@ -3761,7 +4120,7 @@ class CodeGen:
                 code = self._emit_expr(stmt.step, params, locals_info, "d2", target_type=vtype, frame_reg=frame_reg)
                 for l in code:
                     for sub in str(l).splitlines():
-                        self.emit(sub if sub.startswith(indent) else indent + sub)
+                        self.emit(self._format_coded_line(sub, indent))
 
             # Loop label
             self.emit(f"{start_label}:")
@@ -3775,7 +4134,7 @@ class CodeGen:
             code = self._emit_expr(stmt.end, params, locals_info, "d1", target_type=vtype, frame_reg=frame_reg)
             for l in code:
                 for sub in str(l).splitlines():
-                    self.emit(sub if sub.startswith(indent) else indent + sub)
+                    self.emit(self._format_coded_line(sub, indent))
 
             # Compare and branch based on loop direction.
             # For dynamic steps, use d2 (cached step value) to pick direction at runtime.
@@ -3821,7 +4180,7 @@ class CodeGen:
                 code = self._emit_expr(stmt.step, params, locals_info, "d2", target_type=vtype, frame_reg=frame_reg)
                 for l in code:
                     for sub in str(l).splitlines():
-                        self.emit(sub if sub.startswith(indent) else indent + sub)
+                        self.emit(self._format_coded_line(sub, indent))
                 self.emit(indent + f"move{suffix} {frame_ea},d0")
                 self.emit(indent + f"add{suffix} d2,d0")
                 self.emit(indent + f"move{suffix} d0,{frame_ea}")
@@ -3829,7 +4188,7 @@ class CodeGen:
                 code = self._emit_expr(stmt.step, params, locals_info, "d1", target_type=vtype, frame_reg=frame_reg)
                 for l in code:
                     for sub in str(l).splitlines():
-                        self.emit(sub if sub.startswith(indent) else indent + sub)
+                        self.emit(self._format_coded_line(sub, indent))
                 self.emit(indent + f"move{suffix} {frame_ea},d0")
                 self.emit(indent + f"add{suffix} d1,d0")
                 self.emit(indent + f"move{suffix} d0,{frame_ea}")
@@ -3863,7 +4222,7 @@ class CodeGen:
             code = self._emit_expr(stmt.count, params, locals_info, "d0", frame_reg=frame_reg)
             for l in code:
                 for sub in str(l).splitlines():
-                    self.emit(sub if sub.startswith(indent) else indent + sub)
+                    self.emit(self._format_coded_line(sub, indent))
 
             # Decrement by 1 for dbra (it counts from N-1 down to 0)
             self.emit(indent + "subq.l #1,d0")
@@ -3900,7 +4259,7 @@ class CodeGen:
             code = self._emit_expr(stmt.count, params, locals_info, "d0", frame_reg=frame_reg)
             for l in code:
                 for sub in str(l).splitlines():
-                    self.emit(sub if sub.startswith(indent) else indent + sub)
+                    self.emit(self._format_coded_line(sub, indent))
 
             # Same N-1 prep as repeat/dbra (countdown 0 wraps to 65536 iterations)
             self.emit(indent + "subq.l #1,d0")
@@ -3983,7 +4342,7 @@ class CodeGen:
                 code = self._emit_expr(expr, params, locals_info, "d0", target_type=None, frame_reg=frame_reg)
             for l in code:
                 for sub in str(l).splitlines():
-                    self.emit(sub if sub.startswith(indent) else indent + sub)
+                    self.emit(self._format_coded_line(sub, indent))
         elif isinstance(stmt, ast.MacroCall):
             # MacroCall can be either a macro expansion or a function call without 'call' keyword
             if hasattr(self, 'macros') and stmt.name in self.macros:
@@ -4220,6 +4579,14 @@ class CodeGen:
         When using a6, external functions may clobber it via link a6, so we still
         preserve it around external calls.
         """
+        inline_code = self._try_inline_call(
+            stmt.name, stmt.args, params, locals_info, indent, frame_reg=frame_reg,
+        )
+        if inline_code is not None:
+            for l in inline_code:
+                self.emit(l)
+            return
+
         callee_params = self.proc_sigs.get(stmt.name)
         is_external = callee_params is None
 
@@ -4273,7 +4640,7 @@ class CodeGen:
                     code = self._emit_expr(arg, params, locals_info, reg, frame_reg=frame_reg)
                     for l in code:
                         for sub in str(l).splitlines():
-                            self.emit(sub if sub.startswith(indent) else indent + sub)
+                            self.emit(self._format_coded_line(sub, indent))
                     if protect[k]:
                         self.emit(indent + f"move.l {reg},-(a7)")
 
@@ -4332,6 +4699,12 @@ class CodeGen:
 
     def gen(self) -> str:
         indent = "    "
+
+        # Drop out-of-line bodies for fully expanded inline procs (not public /
+        # not needed for jsr fallback / no top-level asm that might reference them).
+        self._omit_inline_outlines = inline_planner.compute_omit_outline_names(
+            self.module, self.procs_by_name
+        )
 
         # Collect all external and public declarations
         externs = []
@@ -4608,6 +4981,12 @@ class CodeGen:
                         # top-level call in a code section
                         self._emit_call_stmt(it, [], [], indent, frame_reg="a6")
                     elif isinstance(it, ast.Proc):
+                        if it.name in self._omit_inline_outlines:
+                            # Soft-inline: every call site expands; skip labeled body.
+                            self.emit("")
+                            self.emit(f"    ; omitted out-of-line body for inline proc {it.name}")
+                            continue
+
                         # Reset push stack for each procedure
                         self.push_stack = []
                         self.dbra_depth = 0
@@ -4618,6 +4997,7 @@ class CodeGen:
                         self.emit("")
                         self.emit(f"{it.name}:")
                         params, locals_info, localsize, saved_reg_params = self._analyze_proc(it)
+                        self._begin_inline_sites(it.name)
 
                         # Choose frame register (for frame pointer preservation across calls).
                         # a4 may only be used when the prologue below actually initialises it;
@@ -4712,9 +5092,13 @@ class CodeGen:
                         frame_reg = "a6"
                         self.emit("")
                         self.emit(f"{it.name}:  ; interrupt slot {it.index} (VBlank dispatch)")
-                        shim = ast.Proc(name=it.name, params=[], rettype='void', body=it.body, native=False)
+                        shim = ast.Proc(
+                            name=it.name, params=[], rettype='void', body=it.body,
+                            native=False, inline=False,
+                        )
                         shim.is_interrupt = True
                         params, locals_info, localsize, saved_reg_params = self._analyze_proc(shim)
+                        self._begin_inline_sites(it.name)
                         self.emit(indent + "movem.l d0-d7/a0-a6,-(sp)")
                         link_param = "#0" if localsize == 0 else f"#-{localsize}"
                         self.emit(indent + f"link a6,{link_param}")
