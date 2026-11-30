@@ -36,6 +36,7 @@ If a feature cannot preserve predictable assembly behavior, it belongs in toolin
 ### Core Language Features
 
 - **Procedures & Functions**: Forward declarations, external imports, calling conventions
+- **Inline Procedures**: Soft `inline proc` / `inline native proc` call-site expansion (fallback to `jsr` when ineligible)
 - **Native Functions**: Zero-overhead assembly functions with `native` keyword
 - **Data Types**: 8/16/32-bit integers, pointers, arrays, structs
 - **Struct Pointers**: Arrow operator (`p->field`) for efficient member access
@@ -512,6 +513,25 @@ native proc fast_add(__reg(d0) a:int, __reg(d1) b:int) -> int {
 }
 ```
 
+### Inline Procedures (Call-Site Expansion)
+
+Soft hint: expand the body at call sites (no `jsr` / no ABI param shuffle).
+When all sites expand, the out-of-line body is omitted (kept for `public`,
+`jsr` fallback, or top-level `asm`). Bodies over 32 statements, directly
+recursive, unsafe-asm, nested-inline, or `native`-caller sites fall back to a
+normal call with a compile warning. Details:
+[Inline Procedures](docs/DEVELOPERS_GUIDE.md#inline-procedures).
+
+```has
+inline proc add(a: int, b: int) -> int {
+    return a + b;
+}
+
+inline native proc neg(__reg(d0) x: int) -> int {
+    return 0 - x;
+}
+```
+
 ### Forward Declarations
 
 ```has
@@ -636,7 +656,7 @@ Current project work focuses on stabilization and regression coverage:
 - No floating-point support (68000 has no FPU; requires software library)
 - Limited optimization (focus is on correct code generation)
 - Struct support is basic (no nested structs yet)
-- No inline optimization across procedures
+- `inline proc` is a soft hint (`>32` stmts / recursion / unsafe-asm / nested / `native` caller → `jsr`)
 
 ## 📝 Contributing
 

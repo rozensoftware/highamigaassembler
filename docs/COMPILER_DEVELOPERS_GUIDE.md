@@ -36,7 +36,8 @@ The compiler package is organized around these responsibilities:
 | `hasc/parser.py` | Preprocessing, Lark grammar, AST construction |
 | `hasc/ast.py` | AST node definitions and type helpers |
 | `hasc/validator.py` | Symbol, declaration, expression, and semantic checks; resolved dimensions |
-| `hasc/codegen.py` | Assembly emission, procedure frames, expressions, statements, and target plumbing |
+| `hasc/inline_planner.py` | Soft `inline proc` eligibility (`MAX_INLINE_STMTS`, recursion, unsafe-asm); shared by validator + codegen |
+| `hasc/codegen.py` | Assembly emission, procedure frames, expressions, statements, soft inline expansion, and target plumbing |
 | `hasc/target.py` | Closed CPU target model and target capabilities |
 | `hasc/indexed_address.py` | Target-aware indexed effective-address lowering |
 | `hasc/codegen_indexed_address.py` | Adapters for array, pointer, struct, and address-of code paths |
@@ -130,6 +131,11 @@ emit is not sufficient.
 
 `CodeGen` in `hasc/codegen.py` owns output generation, procedure setup and
 teardown, statement and expression lowering, and access to target capabilities.
+Soft `inline proc` expansion happens here at call sites when
+`hasc/inline_planner.py` reports eligibility; the AST is not mutated.
+Fully expanded inline procs omit their labeled out-of-line body
+(`compute_omit_outline_names`); ineligible sites fall back to `jsr` with a
+warning (see [Inline Procedures](DEVELOPERS_GUIDE.md#inline-procedures)).
 Reusable indexed-address construction belongs in
 `hasc/indexed_address.py`; call-site evaluation order and operand loads/stores
 belong in `hasc/codegen_indexed_address.py`.

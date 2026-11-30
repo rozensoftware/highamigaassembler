@@ -428,6 +428,16 @@ class Validator:
 
     def _validate_proc(self, proc):
         """Validate a procedure."""
+        # Soft inline hint: warn when the body can never be expanded at call sites.
+        # InterruptProc has no inline flag; skip. Do not error — codegen falls back to jsr.
+        if isinstance(proc, ast.Proc) and getattr(proc, "inline", False):
+            from .inline_planner import can_inline_proc
+            ok, reason = can_inline_proc(proc)
+            if not ok and reason:
+                self.warnings.append(
+                    f"inline proc '{proc.name}' will not be inlined: {reason}"
+                )
+
         # Validate native functions
         if proc.native:
             # Check that all parameters are register-based

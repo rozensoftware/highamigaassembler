@@ -188,6 +188,40 @@ code procedures:
     }
 ```
 
+### Inline Procedures
+Mark a procedure with `inline` to request call-site expansion. Eligible calls
+emit the callee body in the caller (no `jsr`, no stack/register ABI shuffle).
+When every HAS call site was expanded, the labeled out-of-line body is
+**omitted** (a comment is left in the `.s`). The outline is kept when the proc
+is `public`, any site falls back to `jsr`, or the module has top-level `asm`
+(which may `jsr`/`lea` the label). Eligibility lives in `hasc/inline_planner.py`
+(`MAX_INLINE_STMTS = 32`); expansion is codegen-only and does not mutate the AST.
+See also the [compiler developer guide](COMPILER_DEVELOPERS_GUIDE.md#compiler-architecture).
+
+```has
+code inline_demo:
+    inline proc add(a: int, b: int) -> int {
+        return a + b;
+    }
+
+    inline native proc neg(__reg(d0) x: int) -> int {
+        return 0 - x;
+    }
+
+    proc main() -> int {
+        var s: int = add(2, 3);   // expanded at this site
+        return neg(s);
+    }
+```
+
+`inline` is a **soft hint**. The compiler warns and emits a normal `jsr` when
+the body is too large (more than 32 statements, recursive count including nested
+blocks), is directly recursive, contains unsafe inline asm
+(`rts`/`rte`/`unlk`/`jmp`/`jsr`/`bsr`), is called from inside another inlined
+expansion (nested inline is not expanded in v1), or is called from a `native`
+caller (no caller-frame overlay slots). Without the `inline` keyword, call sites
+are never auto-inlined.
+
 ### Procedures with Multiple Parameters
 ```has
 code multi_param:
@@ -2233,7 +2267,7 @@ EOF
 - [x] **Variables** - local, global, constants
 - [x] **Arrays** - 1D, 2D, with initialization
 - [x] **Pointers** - address-of, dereference, arithmetic
-- [x] **Procedures** - definition, parameters, return values
+- [x] **Procedures** - definition, parameters, return values, soft `inline proc`
 - [x] **Control Flow** - if/else, loops, break/continue
 - [x] **Operators** - arithmetic, logical, bitwise
 - [x] **Advanced** - macros, @python, inline asm

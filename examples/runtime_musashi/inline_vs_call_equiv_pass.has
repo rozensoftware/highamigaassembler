@@ -1,0 +1,31 @@
+// Musashi: inline vs normal call produce the same observable result.
+// PASS MMIO: 0x00100004, FAIL MMIO: 0x00100000
+
+code runtime_inline_equiv:
+    asm {
+        jsr run_test
+        stop #$2700
+    }
+
+    inline proc inl_step(x: int) -> int {
+        var t: int = x + 3;
+        return t * 2;
+    }
+
+    proc call_step(x: int) -> int {
+        var t: int = x + 3;
+        return t * 2;
+    }
+
+    proc run_test() -> int {
+        var a: int = inl_step(10);
+        var b: int = call_step(10);
+        if (a == b) {
+            if (a == 26) {
+                asm "move.l #1,$00100004";
+                return 0;
+            }
+        }
+        asm "move.l #1,$00100000";
+        return 1;
+    }

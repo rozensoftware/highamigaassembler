@@ -6,6 +6,10 @@ examples/runtime_musashi/smoke_mmio_pass.has|pass
 examples/runtime_musashi/proc_math_branch_pass.has|pass
 examples/runtime_musashi/dbra_call_d7_pass.has|pass
 examples/runtime_musashi/areg_param_store_pass.has|pass
+examples/runtime_musashi/inline_call_params_return_pass.has|pass
+examples/runtime_musashi/inline_early_return_pass.has|pass
+examples/runtime_musashi/inline_vs_call_equiv_pass.has|pass
+examples/runtime_musashi/inline_large_fallback_pass.has|pass
 examples/runtime_musashi/data_array_layout_pass.has|pass
 examples/runtime_musashi/rnd_helpers_pass.has|pass
 examples/runtime_musashi/dualpf_mode_select_test.has|pass

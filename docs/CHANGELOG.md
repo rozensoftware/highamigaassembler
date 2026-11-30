@@ -4,6 +4,19 @@ All notable changes to the HAS (High Assembler) project will be documented in th
 
 ## [Unreleased]
 
+### Added
+
+- **`inline proc` / `inline native proc`**: soft opt-in call-site expansion (no
+  `jsr`, args bound into caller frame slots). When every HAS site expands, the
+  out-of-line body is omitted; it is kept for `public`, any `jsr` fallback, or
+  top-level `asm`. Bodies that are too large (>32 stmts; `MAX_INLINE_STMTS` in
+  `hasc/inline_planner.py`), directly recursive, or contain unsafe asm
+  (`rts`/`rte`/`unlk`/`jmp`/`jsr`/`bsr`) fall back to a normal call with a
+  compile warning. Nested inlining and calls from `native` callers also fall
+  back in v1 (inner/`native` site uses `jsr`). Tests: `tests/test_inline_proc.py`,
+  Musashi `examples/runtime_musashi/inline_*.has`. See
+  [Inline Procedures](DEVELOPERS_GUIDE.md#inline-procedures).
+
 ### Fixed
 
 - **`MirrorBobHorizontally` mask + add_word layout** in `lib/bob.s`:

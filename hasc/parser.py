@@ -45,8 +45,10 @@ const_decl_nosemi: "const" CNAME "=" const_expr
 macro_def: "macro" CNAME "(" [macro_params] ")" "{" stmt* "}"
 macro_params: CNAME ("," CNAME)*
 
-proc_decl: "proc" CNAME "(" [params] ")" "->" type "{" stmt* "}"
+proc_decl: "inline" "native" "proc" CNAME "(" [params] ")" "->" type "{" stmt* "}" -> inline_native_proc_decl
+         | "inline" "proc" CNAME "(" [params] ")" "->" type "{" stmt* "}" -> inline_proc_decl
          | "native" "proc" CNAME "(" [params] ")" "->" type "{" stmt* "}" -> native_proc_decl
+         | "proc" CNAME "(" [params] ")" "->" type "{" stmt* "}"
 func_decl: "func" CNAME "(" [params] ")" "->" type ";"
          | "native" "func" CNAME "(" [params] ")" "->" type ";" -> native_func_decl
 interrupt_decl: "interrupt" CNAME "(" NUMBER ")" "->" "void" "{" stmt* "}"
@@ -354,54 +356,49 @@ class ASTBuilder(Transformer):
     def const_expr_neg(self, items):
         return -items[0]
 
-    def proc_decl(self, items):
+    _PROC_BODY_TYPES = (
+        ast.VarDecl, ast.Assign, ast.CompoundAssign, ast.Return, ast.If, ast.While,
+        ast.DoWhile, ast.ForLoop, ast.RepeatLoop, ast.CountdownLoop, ast.Loop,
+        ast.ExprStmt, ast.AsmBlock, ast.CallStmt, ast.PushRegs, ast.PopRegs,
+        ast.Break, ast.Continue, ast.MacroCall, ast.PythonStmt,
+        ast.StartInterrupt, ast.EndInterrupt,
+    )
+
+    def _proc_from_items(self, items, *, native: bool = False, inline: bool = False):
+        """Shared transformer for proc / native proc / inline variants."""
         name = self._val(items[0])
         params = []
         rettype = None
         idx = 1
-        
-        # Extract params if present (it's a list)
+
         if idx < len(items) and isinstance(items[idx], list):
             params = items[idx]
             idx += 1
-        
-        # Extract return type - should be next after params
+
         if idx < len(items) and isinstance(items[idx], str):
             rettype = items[idx]
             idx += 1
-        
-        # Gather body statements (all remaining ast nodes)
-        body = []
-        for it in items[idx:]:
-            if isinstance(it, (ast.VarDecl, ast.Assign, ast.CompoundAssign, ast.Return, ast.If, ast.While, ast.DoWhile, ast.ForLoop, ast.RepeatLoop, ast.CountdownLoop, ast.Loop, ast.ExprStmt, ast.AsmBlock, ast.CallStmt, ast.PushRegs, ast.PopRegs, ast.Break, ast.Continue, ast.MacroCall, ast.PythonStmt, ast.StartInterrupt, ast.EndInterrupt)):
-                body.append(it)
-        
-        return ast.Proc(name=name, params=params, rettype=rettype, body=body, native=False)
-    
+
+        body = [it for it in items[idx:] if isinstance(it, self._PROC_BODY_TYPES)]
+        return ast.Proc(
+            name=name, params=params, rettype=rettype, body=body,
+            native=native, inline=inline,
+        )
+
+    def proc_decl(self, items):
+        return self._proc_from_items(items, native=False, inline=False)
+
     def native_proc_decl(self, items):
         """Handle native proc declarations"""
-        name = self._val(items[0])
-        params = []
-        rettype = None
-        idx = 1
-        
-        # Extract params if present (it's a list)
-        if idx < len(items) and isinstance(items[idx], list):
-            params = items[idx]
-            idx += 1
-        
-        # Extract return type - should be next after params
-        if idx < len(items) and isinstance(items[idx], str):
-            rettype = items[idx]
-            idx += 1
-        
-        # Gather body statements (all remaining ast nodes)
-        body = []
-        for it in items[idx:]:
-            if isinstance(it, (ast.VarDecl, ast.Assign, ast.CompoundAssign, ast.Return, ast.If, ast.While, ast.DoWhile, ast.ForLoop, ast.RepeatLoop, ast.CountdownLoop, ast.Loop, ast.ExprStmt, ast.AsmBlock, ast.CallStmt, ast.PushRegs, ast.PopRegs, ast.Break, ast.Continue, ast.MacroCall, ast.PythonStmt, ast.StartInterrupt, ast.EndInterrupt)):
-                body.append(it)
-        
-        return ast.Proc(name=name, params=params, rettype=rettype, body=body, native=True)
+        return self._proc_from_items(items, native=True, inline=False)
+
+    def inline_proc_decl(self, items):
+        """Handle inline proc declarations (soft inlining hint)."""
+        return self._proc_from_items(items, native=False, inline=True)
+
+    def inline_native_proc_decl(self, items):
+        """Handle inline native proc declarations (soft inlining hint)."""
+        return self._proc_from_items(items, native=True, inline=True)
 
     def func_decl(self, items):
         """Forward declaration: func name(params) -> type;"""

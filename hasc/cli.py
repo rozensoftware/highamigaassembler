@@ -291,6 +291,9 @@ def main(argv=None):
         print(f"  {e}", file=sys.stderr)
         sys.exit(1)
 
+    for warning in getattr(cg, "warnings", None) or []:
+        print(f"Warning: {warning}", file=sys.stderr)
+
     asm_output = _build_asm_preamble()
     if args.asm_stats:
         asm_output += _build_asm_statistics(mod, asm)
