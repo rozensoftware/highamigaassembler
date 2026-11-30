@@ -392,5 +392,5 @@ Potential improvements to sprite tools:
 ---
 
 **Last Updated**: October 2026  
-**HAS Version**: 0.9.12
+**HAS Version**: 1.0
 **Author**: HAS Development Team

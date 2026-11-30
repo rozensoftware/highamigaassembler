@@ -1,8 +1,8 @@
 ﻿# HAS - High Assembler for Motorola 68000 (Amiga)
 
-**Version:** 0.9.12
+**Version:** 1.0
 
-**Release status:** Feature-frozen; stabilizing toward 1.0.0.
+**Release status:** Active development.
 
 **We invite you to join the community!** If you're interested in Amiga development, compiler design, or just want to contribute to an exciting project, we'd love to have you on board. Whether you're fixing bugs, adding features, improving documentation, or testing - all contributions are welcome!
 
@@ -642,7 +642,7 @@ external assembly interfaces must match their declared ABI.
 
 ## 🛠️ Development Status
 
-**Version 0.9.12** - Feature-frozen; stabilizing toward 1.0.0
+**Version 1.0** - Active development
 
 Current project work focuses on stabilization and regression coverage:
 

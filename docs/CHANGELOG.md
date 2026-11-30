@@ -4,6 +4,8 @@ All notable changes to the HAS (High Assembler) project will be documented in th
 
 ## [Unreleased]
 
+## [1.0] - 2026-11-30
+
 ### Added
 
 - **`inline proc` / `inline native proc`**: soft opt-in call-site expansion (no
