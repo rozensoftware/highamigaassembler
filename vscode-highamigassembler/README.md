@@ -17,6 +17,7 @@ The extension enables developers to work efficiently with HAS source files by of
 
 ### Syntax Highlighting
 - Language commands vs declarations vs sections each use distinct colors (`call`/`if`/`return`, `proc`/`func`/`interrupt`, `code`/`data`/`bss`)
+- Procedure modifiers `native` and `inline` are highlighted distinctly
 - Preprocessor directives: `#include`, `#warning`/`#error`/`#pragma`, conditionals (`#if`/`#ifdef`/`#ifndef`/`#else`/`#endif`), and `#import`
 - `#import` highlighting for `bob`/`palette`/`sprite`/`atlas`/`tileset`/`tilemap`/`font`, plus `as`, options, and labels
 - Inside `asm { }`: m68k instructions (e.g. `move`/`jsr`) vs assembler pseudo-ops (`dc`/`ds`/`xdef`/`section`) — different colors; case-insensitive
@@ -26,10 +27,11 @@ The extension enables developers to work efficiently with HAS source files by of
 ### Code Navigation
 
 #### Follow Link (Ctrl+Click)
-**Click while holding Ctrl on any procedure name to jump to its definition**
+**Ctrl+Click a procedure or constant name to jump to its definition**
 - Works for:
   - Local procedures in the same file
   - Procedures in other `.has` files in the workspace
+  - Constants declared in the same file or another `.has` file in the workspace
   - Assembly labels in `.s` (assembler) files
 - Automatically searches the workspace to find the definition
 
@@ -45,6 +47,7 @@ The extension enables developers to work efficiently with HAS source files by of
 - Hover over procedure names to see their signature
 - Displays parameters and return type
 - Shows whether it's a definition (`proc`) or forward declaration (`func`)
+- Hover over constant names to see their `const` declaration
 
 ## Keybindings
 

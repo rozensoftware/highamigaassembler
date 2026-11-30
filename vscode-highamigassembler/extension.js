@@ -2,6 +2,26 @@ const vscode = require('vscode');
 const path = require('path');
 const fs = require('fs');
 
+function findConstantDefinitionInFile(fileContent, constantName, fileUri) {
+    const escapedName = constantName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const constPattern = new RegExp(`^\\s*const\\s+${escapedName}\\s*=`, 'gm');
+    const match = constPattern.exec(fileContent);
+
+    if (!match) {
+        return null;
+    }
+
+    const constOffset = match[0].indexOf('const');
+    const startPos = match.index + constOffset;
+    const lineNum = fileContent.substring(0, startPos).split('\n').length - 1;
+    const charPos = startPos - fileContent.lastIndexOf('\n', startPos - 1) - 1;
+
+    return new vscode.Location(
+        fileUri,
+        new vscode.Position(lineNum, charPos)
+    );
+}
+
 /**
  * DefinitionProvider for HAS language
  * Provides "Go to Definition" functionality via Ctrl+click or F12
@@ -13,7 +33,7 @@ class HasDefinitionProvider {
             return null;
         }
 
-        const procedureName = document.getText(word);
+        const symbolName = document.getText(word);
         
         // Get the workspace folder
         const workspaceFolder = vscode.workspace.getWorkspaceFolder(document.uri);
@@ -22,7 +42,7 @@ class HasDefinitionProvider {
         }
 
         // Try to find in the current file first
-        const localDef = this.findDefinitionInFile(document.getText(), procedureName, document.uri);
+        const localDef = this.findDefinitionInFile(document.getText(), symbolName, document.uri);
         if (localDef) {
             return localDef;
         }
@@ -36,7 +56,7 @@ class HasDefinitionProvider {
             
             try {
                 const fileDoc = await vscode.workspace.openTextDocument(fileUri);
-                const def = this.findDefinitionInFile(fileDoc.getText(), procedureName, fileUri);
+                const def = this.findDefinitionInFile(fileDoc.getText(), symbolName, fileUri);
                 if (def) {
                     return def;
                 }
@@ -50,9 +70,38 @@ class HasDefinitionProvider {
         for (const fileUri of assemblyFiles) {
             try {
                 const fileDoc = await vscode.workspace.openTextDocument(fileUri);
-                const def = this.findDefinitionInAssembly(fileDoc.getText(), procedureName, fileUri);
+                const def = this.findDefinitionInAssembly(fileDoc.getText(), symbolName, fileUri);
                 if (def) {
                     return def;
+                }
+            } catch (e) {
+                // Skip files that can't be opened
+            }
+        }
+
+        const localConstantDef = findConstantDefinitionInFile(
+            document.getText(),
+            symbolName,
+            document.uri
+        );
+        if (localConstantDef) {
+            return localConstantDef;
+        }
+
+        for (const fileUri of hasFiles) {
+            if (fileUri.fsPath === document.uri.fsPath) {
+                continue;
+            }
+
+            try {
+                const fileDoc = await vscode.workspace.openTextDocument(fileUri);
+                const constantDef = findConstantDefinitionInFile(
+                    fileDoc.getText(),
+                    symbolName,
+                    fileUri
+                );
+                if (constantDef) {
+                    return constantDef;
                 }
             } catch (e) {
                 // Skip files that can't be opened
@@ -63,7 +112,7 @@ class HasDefinitionProvider {
     }
 
     /**
-     * Find procedure definition in HAS source code
+     * Find a procedure definition in HAS source code
      * Matches: proc name(...) -> type { ... } or native proc name(...) -> type { ... }
      */
     findDefinitionInFile(fileContent, procedureName, fileUri) {
@@ -131,16 +180,16 @@ class HasDefinitionProvider {
  * Shows procedure information on hover
  */
 class HasHoverProvider {
-    provideHover(document, position, token) {
+    async provideHover(document, position, token) {
         const word = document.getWordRangeAtPosition(position);
         if (!word) {
             return null;
         }
 
-        const procedureName = document.getText(word);
+        const symbolName = document.getText(word);
         
         // Try to find the procedure signature (including native)
-        const procPattern = new RegExp(`\\b(native\\s+)?proc\\s+${this.escapeRegex(procedureName)}\\s*\\(([^)]*)\\)\\s*->\\s*(\\w+)`, 'g');
+        const procPattern = new RegExp(`\\b(native\\s+)?proc\\s+${this.escapeRegex(symbolName)}\\s*\\(([^)]*)\\)\\s*->\\s*(\\w+)`, 'g');
         let match = procPattern.exec(document.getText());
 
         if (match) {
@@ -148,14 +197,14 @@ class HasHoverProvider {
             const params = match[2].trim();
             const returnType = match[3];
             
-            let markdown = new vscode.MarkdownString(`\`\`\`has\n${nativeKeyword}proc ${procedureName}(${params}) -> ${returnType}\n\`\`\``);
+            let markdown = new vscode.MarkdownString(`\`\`\`has\n${nativeKeyword}proc ${symbolName}(${params}) -> ${returnType}\n\`\`\``);
             markdown.isTrusted = true;
             
             return new vscode.Hover(markdown);
         }
 
         // Try to find forward declaration (func, including native)
-        const funcPattern = new RegExp(`\\b(native\\s+)?func\\s+${this.escapeRegex(procedureName)}\\s*\\(([^)]*)\\)\\s*->\\s*(\\w+)`, 'g');
+        const funcPattern = new RegExp(`\\b(native\\s+)?func\\s+${this.escapeRegex(symbolName)}\\s*\\(([^)]*)\\)\\s*->\\s*(\\w+)`, 'g');
         match = funcPattern.exec(document.getText());
 
         if (match) {
@@ -163,10 +212,60 @@ class HasHoverProvider {
             const params = match[2].trim();
             const returnType = match[3];
             
-            let markdown = new vscode.MarkdownString(`\`\`\`has\n${nativeKeyword}func ${procedureName}(${params}) -> ${returnType} // Forward declaration\n\`\`\``);
+            let markdown = new vscode.MarkdownString(`\`\`\`has\n${nativeKeyword}func ${symbolName}(${params}) -> ${returnType} // Forward declaration\n\`\`\``);
             markdown.isTrusted = true;
             
             return new vscode.Hover(markdown);
+        }
+
+        const constantDefinition = await this.findConstantDefinition(document, symbolName);
+        if (constantDefinition) {
+            const declaration = constantDefinition.document
+                .lineAt(constantDefinition.location.range.start.line)
+                .text
+                .trim();
+            const markdown = new vscode.MarkdownString(`\`\`\`has\n${declaration}\n\`\`\``);
+
+            return new vscode.Hover(markdown);
+        }
+
+        return null;
+    }
+
+    async findConstantDefinition(document, constantName) {
+        const localDefinition = findConstantDefinitionInFile(
+            document.getText(),
+            constantName,
+            document.uri
+        );
+        if (localDefinition) {
+            return { document, location: localDefinition };
+        }
+
+        const workspaceFolder = vscode.workspace.getWorkspaceFolder(document.uri);
+        if (!workspaceFolder) {
+            return null;
+        }
+
+        const hasFiles = await vscode.workspace.findFiles('**/*.has', null, 100);
+        for (const fileUri of hasFiles) {
+            if (fileUri.fsPath === document.uri.fsPath) {
+                continue;
+            }
+
+            try {
+                const fileDoc = await vscode.workspace.openTextDocument(fileUri);
+                const definition = findConstantDefinitionInFile(
+                    fileDoc.getText(),
+                    constantName,
+                    fileUri
+                );
+                if (definition) {
+                    return { document: fileDoc, location: definition };
+                }
+            } catch (e) {
+                // Skip files that can't be opened
+            }
         }
 
         return null;

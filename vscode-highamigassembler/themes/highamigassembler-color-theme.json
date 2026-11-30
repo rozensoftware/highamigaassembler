@@ -183,6 +183,14 @@
       }
     },
     {
+      "name": "Modifier inline",
+      "scope": ["keyword.modifier.inline.highamigassembler"],
+      "settings": {
+        "foreground": "#E74C3C",
+        "fontStyle": "bold"
+      }
+    },
+    {
       "name": "Types",
       "scope": ["storage.type.highamigassembler"],
       "settings": {

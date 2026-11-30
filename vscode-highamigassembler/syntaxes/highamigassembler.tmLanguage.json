@@ -208,6 +208,10 @@
           "match": "\\bnative\\b"
         },
         {
+          "name": "keyword.modifier.inline.highamigassembler",
+          "match": "\\binline\\b"
+        },
+        {
           "name": "keyword.control.highamigassembler",
           "match": "\\b(?:extern|public|macro|const|var|struct|return|if|else|while|do|for|to|by|repeat|loop|break|continue|call|asm|starti|endi|PUSH|POP)\\b"
         },
