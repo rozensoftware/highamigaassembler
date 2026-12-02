@@ -4,7 +4,10 @@
 
 extern func InitAudio() -> void;
 extern func QuitAudio() -> void;
+extern func SuspendAudioForDisk() -> void;
+extern func ResumeAudioForDisk() -> void;
 extern func PlayMusic(track_id: int) -> void;
+extern func PlayMusicPtr(mod_ptr: int) -> void;
 extern func ChangeMusic(track_id: int) -> void;
 extern func StopMusic() -> void;
 extern func PauseMusic() -> void;

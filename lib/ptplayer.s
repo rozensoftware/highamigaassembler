@@ -340,7 +340,7 @@ _mt_remove_cia:
 	move.b	#$7f,CIAICR(a0)
 	move.w	d0,INTENA(a6)
 	tst.b	CIAICR(a0)
-	move.w	d0,INTREQ(a0)
+	move.w	d0,INTREQ(a6)		; CUSTOM EXTER ack (was INTREQ(a0)/CIAB — wrong)
 
 	; restore old timer values
 	lea	mt_oldtimers(a4),a1
