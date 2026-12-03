@@ -875,6 +875,78 @@ code for_loops:
     }
 ```
 
+### Repeat Loops
+
+`repeat count { ... }` evaluates `count` once and repeats the body that many
+times. The count can be an expression; there is no exposed loop index.
+
+```has
+code repeat_example:
+    proc count_five() -> int {
+        var total: int = 0;
+        repeat 5 {
+            total = total + 1;
+        }
+        return total;  // 5
+    }
+```
+
+`repeat` uses a 16-bit `dbra` counter in `d7`: counts 1 through 65535 run
+that many times, while 0 runs **65536 times**, not zero. Only the low 16 bits
+of the count affect the iteration count, so guard zero and out-of-range values
+before the loop if that behavior is unwanted. `break` exits early; `continue`
+skips the rest of the body and advances the counter.
+
+Runnable example: [loops_test.has](../examples/tests/compiler/loops_test.has).
+
+### Countdown Until Loops
+
+`countdown count until (comparison) { ... }` evaluates the count once, then
+executes the body before testing the condition. It exits when the comparison
+is true or the count is exhausted:
+
+```has
+code countdown_example:
+    proc find_zero() -> int {
+        var value: int = 5;
+        countdown 16 until (value == 0) {
+            value = value - 1;
+        }
+        return value;  // 0, after 5 iterations
+    }
+```
+
+The condition must be a comparison using `==`, `!=`, `<`, `<=`, `>` or `>=`;
+a bare value or combined Boolean expression is not accepted. The compiler
+uses a `DBcc` instruction and the same 16-bit `d7` counter semantics as
+`repeat`: a zero count allows up to 65536 iterations. `continue` jumps to
+the condition and counter check; `break` exits without that check. The body
+executes at least once even if the condition is initially true.
+
+Runnable example: [countdown_until_test.has](../examples/countdown_until_test.has).
+
+### Endless Loops
+
+`loop { ... }` has no condition or iteration count. Use `break` to exit the
+loop, or `return` to leave the procedure. `continue` starts the next iteration.
+
+```has
+code loop_example:
+    proc count_to_five() -> int {
+        var value: int = 0;
+        loop {
+            value = value + 1;
+            if (value >= 5) {
+                break;
+            }
+        }
+        return value;  // 5
+    }
+```
+
+The generated loop branches back to its body without a condition check.
+Runnable example: [loop_keyword_test.has](../examples/loop_keyword_test.has).
+
 ### Break and Continue
 ```has
 code loop_control:

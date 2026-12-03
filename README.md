@@ -40,7 +40,7 @@ If a feature cannot preserve predictable assembly behavior, it belongs in toolin
 - **Native Functions**: Zero-overhead assembly functions with `native` keyword
 - **Data Types**: 8/16/32-bit integers, pointers, arrays, structs
 - **Struct Pointers**: Arrow operator (`p->field`) for efficient member access
-- **Control Flow**: if/else, for, while, do-while, repeat, countdown…until (DBcc), loop (endless, `break`-only exit), break, continue
+- **Control Flow**: if/else, for, while, do-while, repeat, countdown…until (DBcc), loop (endless), break, continue
 - **Operators**: Arithmetic, bitwise, logical, shift, comparison
 - **Q16.16 Fixed-Point**: Automatic conversion of floating-point literals (e.g., `2.5`, `0.98`) to Q16.16 format
 - **Memory Sections**: code, data, bss with target-aware alignment
@@ -220,10 +220,13 @@ The `examples/` directory contains numerous demonstrations:
 
 ### Control Flow
 
-- `loops_test.has` - for, while, do-while loops
-- `countdown_until_test.has` - countdown…until DBcc early-exit loops
+- [loops_test.has](examples/tests/compiler/loops_test.has) - for and repeat loops
+- [countdown_until_test.has](examples/countdown_until_test.has) - countdown…until DBcc early-exit loops
+- [loop_keyword_test.has](examples/loop_keyword_test.has) - endless loops with break and continue
 - `break_continue_test.has` - Loop control statements
 - `comprehensive_operators.has` - All operator types
+
+See the [control-flow guide](docs/DEVELOPERS_GUIDE.md#control-flow) for syntax and examples.
 
 ### Arrays and Pointers
 

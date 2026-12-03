@@ -174,9 +174,10 @@
       "patterns": [
         {
           "name": "meta.function.highamigassembler",
-          "match": "\\b(?:func|proc|interrupt)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "match": "\\b(?:(proc)|func|interrupt)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
-            "1": { "name": "entity.name.function.highamigassembler" }
+            "1": { "name": "keyword.declaration.proc.highamigassembler" },
+            "2": { "name": "entity.name.function.highamigassembler" }
           }
         }
       ]
