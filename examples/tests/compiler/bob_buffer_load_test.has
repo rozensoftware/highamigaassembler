@@ -1,0 +1,161 @@
+// Regression test: BobBindFromBuffer parses an embedded ABOB binary blob
+// and fills a CreateBob-compatible descriptor with correct field values.
+// Also tests error paths (bad magic, bad version, truncated).
+// CreateBobFromBuffer round-trip confirms linkage.
+
+code main:
+    extern func HeapInit() -> void;
+    extern func BobBindFromBuffer(buf: int, buf_size: int, desc_out: int) -> int;
+    extern func CreateBobFromBuffer(buf: int, buf_size: int, save_background: int) -> int;
+    extern func CreateBob(descriptor_ptr: int, save_background: int) -> int;
+    extern func DestroyBob(handle: int) -> void;
+    extern var test_abob_valid: int;
+    extern var test_abob_bad_magic: int;
+    extern var test_abob_bad_version: int;
+    extern var bob_desc_buf: int;
+    extern var bob_check_w: int;
+    extern var bob_check_h: int;
+    extern var bob_check_c: int;
+
+    asm {
+        jsr main
+        rts
+    }
+
+    proc main() -> int {
+        var rc: int;
+        var bob: int;
+        var w_val: int;
+        var h_val: int;
+        var c_val: int;
+        var dptr: int;
+        var mptr: int;
+        var pptr: int;
+
+        call HeapInit();
+
+        // --- Test 1: valid ABOB parse ---
+        rc = BobBindFromBuffer(&test_abob_valid, 48, &bob_desc_buf);
+        if (rc != 0) {
+            return -10;
+        }
+
+        // Extract descriptor fields into globals via asm, then read back
+        asm {
+            lea bob_desc_buf,a0
+            moveq #0,d0
+            move.w 12(a0),d0
+            move.l d0,bob_check_w
+            moveq #0,d0
+            move.w 14(a0),d0
+            move.l d0,bob_check_h
+            moveq #0,d0
+            move.w 16(a0),d0
+            move.l d0,bob_check_c
+        }
+
+        w_val = bob_check_w;
+        h_val = bob_check_h;
+        c_val = bob_check_c;
+
+        // Check width == 16
+        if (w_val != 16) {
+            return -11;
+        }
+
+        // Check height == 2
+        if (h_val != 2) {
+            return -12;
+        }
+
+        // Check colors == 4
+        if (c_val != 4) {
+            return -13;
+        }
+
+        // --- Test 2: bad magic returns -1 ---
+        rc = BobBindFromBuffer(&test_abob_bad_magic, 48, &bob_desc_buf);
+        if (rc != -1) {
+            return -20;
+        }
+
+        // --- Test 3: bad version returns -2 ---
+        rc = BobBindFromBuffer(&test_abob_bad_version, 48, &bob_desc_buf);
+        if (rc != -2) {
+            return -30;
+        }
+
+        // --- Test 4: truncated (buffer too small) returns -3 ---
+        rc = BobBindFromBuffer(&test_abob_valid, 10, &bob_desc_buf);
+        if (rc != -3) {
+            return -40;
+        }
+
+        // --- Test 5: CreateBobFromBuffer linkage ---
+        // CreateBob checks gfx_current_mode; without SetGraphicsMode it may
+        // return -1.  Accept either valid handle or -1 — confirms linkage.
+        bob = CreateBobFromBuffer(&test_abob_valid, 48, 0);
+        if (bob > 0) {
+            call DestroyBob(bob);
+        }
+
+        return 0;
+    }
+
+    // ---------------------------------------------------------------
+    // Embedded ABOB fixtures and scratch areas.
+    // Valid fixture: 16×2, 2 planes, 4 colors, no add_word.
+    //   Header(16) + palette(8) + data(12) + mask(12) = 48 bytes.
+    // ---------------------------------------------------------------
+    asm {
+        SECTION bob_test_chip,DATA_C
+        CNOP 0,4
+bob_desc_buf:
+        ds.b 20                     ; 18-byte descriptor + 2 pad
+
+bob_check_w:
+        dc.l 0
+bob_check_h:
+        dc.l 0
+bob_check_c:
+        dc.l 0
+
+        CNOP 0,4
+test_abob_valid:
+        dc.l $41424F42              ; magic 'ABOB'
+        dc.w 1                      ; version
+        dc.w 16                     ; width (conv_w)
+        dc.w 2                      ; height
+        dc.w 2                      ; planes
+        dc.w 4                      ; max_colors
+        dc.w 0                      ; flags
+        ; palette (4 words)
+        dc.w $000,$F00,$0F0,$00F
+        ; data block
+        dc.w 16                     ; stored_w
+        dc.w 2                      ; h
+        dc.w $FFFF,$0000            ; row 0: pl0, pl1
+        dc.w $0000,$FFFF            ; row 1: pl0, pl1
+        ; mask block
+        dc.w 16                     ; stored_w
+        dc.w 2                      ; h
+        dc.w $FFFF,$FFFF            ; row 0: pl0, pl1
+        dc.w $FFFF,$FFFF            ; row 1: pl0, pl1
+
+        CNOP 0,4
+test_abob_bad_magic:
+        dc.l $DEADBEEF              ; wrong magic
+        dc.w 1,16,2,2,4,0
+        dc.w $000,$F00,$0F0,$00F
+        dc.w 16,2,$FFFF,$0000,$0000,$FFFF
+        dc.w 16,2,$FFFF,$FFFF,$FFFF,$FFFF
+
+        CNOP 0,4
+test_abob_bad_version:
+        dc.l $41424F42              ; correct magic
+        dc.w 99                     ; wrong version
+        dc.w 16,2,2,4,0
+        dc.w $000,$F00,$0F0,$00F
+        dc.w 16,2,$FFFF,$0000,$0000,$FFFF
+        dc.w 16,2,$FFFF,$FFFF,$FFFF,$FFFF
+    }

@@ -307,9 +307,26 @@ pip install pillow
 - Each frame is temporarily saved as PNG during processing
 - Temporary files are automatically cleaned up
 
+## Binary ABOB export (`bob_importer.py --binary`)
+
+The single-frame `bob_importer.py` can also export a compact **ABOB binary**
+(`.bob`) file for disk-loaded BOBs. This is useful when BOB art is streamed at
+runtime (e.g. via `TrackIoReadFile` or `FileRead`) instead of compiled into the
+executable.
+
+```bash
+python3 tools/bob_importer.py player.png 5 --binary -o player.bob
+python3 tools/bob_importer.py player.png 3 --binary --add-word -o build/player.bob
+```
+
+The ABOB format, `BobBindFromBuffer`, and `CreateBobFromBuffer` are documented
+in [LIBRARY_REFERENCE.md](LIBRARY_REFERENCE.md#disk-loaded-abob-binary-bobs).
+Declarations and error constants live in
+[`includes/bob_defs.has`](../examples/includes/bob_defs.has).
+
 ## Related Tools
 
-- **`bob_importer.py`** - Import single BOB images (used internally)
+- **`bob_importer.py`** - Import single BOB images (asm or binary ABOB)
 - **`sprite_strip_importer.py`** - Create hardware sprites from strips
 - **`c64_sprites_to_bobs.py`** - Convert C64 sprite data to BOBs
 

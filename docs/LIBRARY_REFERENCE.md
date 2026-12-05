@@ -830,6 +830,80 @@ Alias for `CreateBob` — use for static `DATA_C` text assets with a normal impo
 
 Alias for `DestroyBob` (same ownership rules).
 
+### Disk-loaded ABOB binary BOBs
+
+The ABOB binary format (`.bob` files) allows BOB art to be loaded at runtime from disk
+(via `TrackIoReadFile`, `FileRead`, or any other loader) instead of being compiled into
+the executable. The format is a compact big-endian binary containing header, palette,
+pixel data, and mask — all word-aligned and ready for direct use in Chip RAM.
+
+#### ABOB format layout (big-endian)
+
+| Offset | Type | Field |
+|--------|------|-------|
+| 0 | u32 | Magic `'ABOB'` (`$41424F42`) |
+| 4 | u16 | Version (must be `1`) |
+| 6 | u16 | Width (conv_w: round-up-16 + optional add_word) |
+| 8 | u16 | Height |
+| 10 | u16 | Planes |
+| 12 | u16 | Max colours (`2^planes`) |
+| 14 | u16 | Flags (bit 0 = add_word) |
+| 16 | u16[] | Palette (`max_colors × u16` RGB4) |
+| — | — | **Data block**: `u16 stored_w, u16 h`, then row-interleaved planar words |
+| — | — | **Mask block**: same layout as data block |
+
+Generate `.bob` files with `tools/bob_importer.py --binary`:
+
+```bash
+python3 tools/bob_importer.py player.png 5 --binary -o player.bob
+python3 tools/bob_importer.py player.png 5 --binary --add-word -o player.bob
+```
+
+#### `BobBindFromBuffer(buf: int, buf_size: int, desc_out: int) -> int`
+
+Parses an ABOB binary blob (which must already reside in Chip RAM) and fills an
+18-byte `CreateBob`-compatible descriptor at `desc_out` with pointers into the
+buffer. **No heap allocation** — data/mask/palette pointers aim directly into `buf`.
+
+Returns `0` on success, negative error code on failure:
+
+| Code | Constant | Meaning |
+|------|----------|---------|
+| `-1` | `BOB_ERR_BAD_MAGIC` | Buffer does not start with `'ABOB'` |
+| `-2` | `BOB_ERR_BAD_VER` | Unsupported version (not 1) |
+| `-3` | `BOB_ERR_TRUNCATED` | `buf_size` too small for declared geometry |
+| `-4` | `BOB_ERR_BAD_GEOM` | Zero or invalid width/height/planes (or planes > 5) |
+
+```has
+#include "includes/bob_defs.has";
+
+var desc.b[18];   // 18-byte CreateBob descriptor
+var rc: int = BobBindFromBuffer(&chip_buf, file_size, &desc);
+if (rc == BOB_OK) {
+    var bob: int = CreateBob(&desc, 1);
+}
+```
+
+#### `CreateBobFromBuffer(buf: int, buf_size: int, save_background: int) -> int`
+
+Convenience wrapper: calls `BobBindFromBuffer` into a stack-local descriptor,
+then `CreateBob`. Returns a BOB handle on success, or the negative
+`BobBindFromBuffer` error code, or `-1` from `CreateBob` allocation failure.
+
+```has
+#include "includes/bob_defs.has";
+
+var bob: int = CreateBobFromBuffer(&chip_buf, file_size, 1);
+if (bob < 0) { /* error */ }
+```
+
+**Important**: the buffer must stay valid (and in Chip RAM) for the lifetime
+of the BOB handle — the handle's data/mask/palette pointers aim into it.
+
+Declarations and error constants: [`includes/bob_defs.has`](../examples/includes/bob_defs.has).
+
+Compile/link regression: [`bob_buffer_load_test.has`](../examples/tests/compiler/bob_buffer_load_test.has).
+
 ### `MirrorBobHorizontally(handle: int) -> int`
 
 Creates a new BOB handle with horizontally mirrored data and mask copied from `handle`. Preserves the source palette pointer and save-background policy (allocates background when the source handle has it). Bit-reverses the visible span and keeps a trailing importer `add_word` scroll pad (all-zero last chunk) on the right so `PasteBob` still blits content from the row start. Returns the new handle on success, `-1` on failure.

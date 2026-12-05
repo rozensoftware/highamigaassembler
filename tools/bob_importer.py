@@ -467,6 +467,110 @@ def export_bob_asm_from_quantized(
     return '\n'.join(lines)
 
 
+def export_bob_binary(png_path: str, out_path: str, planes: int = 5,
+                      use_dither: bool = False, add_word: bool = False) -> dict:
+    """Export PNG to ABOB binary format (.bob file, big-endian).
+
+    ABOB layout (all multi-byte fields big-endian):
+        Offset 0:  u32 magic   'ABOB' ($41424F42)
+               4:  u16 version  1
+               6:  u16 width   (CreateBob conv_w: round-up-16 + optional add_word)
+               8:  u16 height
+              10:  u16 planes
+              12:  u16 max_colors (2**planes)
+              14:  u16 flags   (bit0 = add_word)
+              16:  palette     (max_colors * u16 RGB4)
+              then: data block  — u16 stored_w, u16 h, planar words (same as #import bob)
+              then: mask block  — same layout as data (plane-interleaved)
+
+    Returns metadata dict (width, height, planes, max_colors, file_size).
+    """
+    import struct
+
+    if Image is None:
+        raise RuntimeError('Pillow is required for bob importing (pip install pillow)')
+
+    quant = quantize_image(png_path, planes=planes, use_dither=use_dither)
+    w, h = quant['width'], quant['height']
+    indices_by_row = quant['indices_by_row']
+    final_palette = quant['final_palette']
+    max_colors = quant.get('max_colors', 2 ** planes)
+
+    def _round_up_16(x: int) -> int:
+        return ((x + 15) // 16) * 16
+
+    conv_w = max(16, _round_up_16(w))
+    if add_word:
+        conv_w += 16
+    padded_w = conv_w
+    chunks = padded_w // 16
+    stored_width = w + (16 if add_word else 0)
+
+    flags = 1 if add_word else 0
+
+    buf = bytearray()
+
+    # Header
+    buf += struct.pack('>4sHHHHHH', b'ABOB', 1, conv_w, h, planes, max_colors, flags)
+
+    # Palette (max_colors × u16 RGB4)
+    for i in range(max_colors):
+        if i * 3 + 2 < len(final_palette):
+            r = int(round(final_palette[i * 3] / 17.0))
+            g = int(round(final_palette[i * 3 + 1] / 17.0))
+            b = int(round(final_palette[i * 3 + 2] / 17.0))
+        else:
+            r = g = b = 0
+        amiga_color = (r << 8) | (g << 4) | b
+        buf += struct.pack('>H', amiga_color)
+
+    # Data block: u16 stored_w, u16 h, then planar words row-interleaved
+    buf += struct.pack('>HH', stored_width, h)
+    for y in range(h):
+        row = indices_by_row[y] if y < h else [0] * w
+        padded_row = row + [0] * (padded_w - len(row))
+        for plane_idx in range(planes):
+            for chunk_x in range(0, padded_w, 16):
+                word = 0
+                for bit in range(16):
+                    x = chunk_x + bit
+                    idx = padded_row[x]
+                    plane_bit = (idx >> plane_idx) & 1
+                    word = (word << 1) | plane_bit
+                buf += struct.pack('>H', word)
+
+    # Mask block: u16 stored_w, u16 h, then mask words row-interleaved
+    buf += struct.pack('>HH', stored_width, h)
+    for y in range(h):
+        row = indices_by_row[y] if y < h else [0] * w
+        padded_row = row + [0] * (padded_w - len(row))
+        for plane_idx in range(planes):
+            for chunk_x in range(0, padded_w, 16):
+                m = 0
+                for bit in range(16):
+                    x = chunk_x + bit
+                    idx = padded_row[x]
+                    m = (m << 1) | (1 if idx != 0 else 0)
+                buf += struct.pack('>H', m)
+
+    _ensure_dir(Path(out_path))
+    with open(out_path, 'wb') as f:
+        f.write(buf)
+
+    meta = {
+        'width': conv_w,
+        'height': h,
+        'planes': planes,
+        'max_colors': max_colors,
+        'add_word': add_word,
+        'file_size': len(buf),
+    }
+    print(f"[bob_binary] wrote: {out_path} | {meta['width']}x{meta['height']} "
+          f"planes={meta['planes']} colors={meta['max_colors']} "
+          f"add_word={meta['add_word']} size={meta['file_size']} bytes")
+    return meta
+
+
 def import_png_to_include(png_path: str, label_prefix: str = 'bob', planes: int = 5, force: bool = False, use_dither: bool = False, out_dir: Optional[str] = None, add_word: bool = False):
     p = Path(png_path)
     if not p.exists():
@@ -559,14 +663,25 @@ def import_png_to_include(png_path: str, label_prefix: str = 'bob', planes: int 
 if __name__ == '__main__':
     import sys
     import argparse
-    parser = argparse.ArgumentParser(description='Import PNG into BOB include')
+    parser = argparse.ArgumentParser(description='Import PNG into BOB include (asm or binary)')
     parser.add_argument('png', help='PNG image to convert')
     parser.add_argument('planes', nargs='?', type=int, default=5, help='Number of bitplanes')
     parser.add_argument('--label-prefix', type=str, default='bob', help='Label prefix for generated symbols')
     parser.add_argument('--dither', action='store_true', help='Enable Floyd–Steinberg dithering during quantization')
     parser.add_argument('--outdir', type=str, default=None, help='Directory to write generated include files')
     parser.add_argument('--add-word', action='store_true', help='Add an extra 16-px word to converted width')
+    parser.add_argument('--binary', action='store_true', help='Export ABOB binary (.bob) instead of assembly')
+    parser.add_argument('-o', '--output', type=str, default=None, help='Output file path (used with --binary)')
     args = parser.parse_args()
-    outdir = args.outdir if hasattr(args, 'outdir') else None
-    prefix = args.label_prefix if hasattr(args, 'label_prefix') else 'bob'
-    print(import_png_to_include(args.png, prefix, planes=args.planes, use_dither=args.dither, out_dir=outdir, add_word=args.add_word))
+
+    if args.binary:
+        out_path = args.output
+        if not out_path:
+            out_path = str(Path(args.png).with_suffix('.bob'))
+        meta = export_bob_binary(args.png, out_path, planes=args.planes,
+                                 use_dither=args.dither, add_word=args.add_word)
+        print(meta)
+    else:
+        outdir = args.outdir if hasattr(args, 'outdir') else None
+        prefix = args.label_prefix if hasattr(args, 'label_prefix') else 'bob'
+        print(import_png_to_include(args.png, prefix, planes=args.planes, use_dither=args.dither, out_dir=outdir, add_word=args.add_word))

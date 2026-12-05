@@ -171,6 +171,30 @@ code game:
     }
 ```
 
+## Loading ABOB (.bob) files from TrackIo
+
+ABOB binary files (produced by `bob_importer.py --binary`) are valid TrackIo
+asset payloads. Load them into a **Chip RAM** buffer with `TrackIoReadFile`,
+then parse with `BobBindFromBuffer` or `CreateBobFromBuffer` from `lib/bob.s`:
+
+```has
+#include "includes/trackio_defs.has";
+#include "includes/bob_defs.has";
+
+bss_chip bob_chip:
+    bob_buf.b[4096]
+
+// After TrackIoInit:
+var got: int = TrackIoReadFile(3, &bob_buf, 4096);
+if (got > 0) {
+    var bob: int = CreateBobFromBuffer(&bob_buf, got, 1);
+}
+```
+
+The buffer must remain valid (and in Chip RAM) while the BOB handle is alive —
+the runtime struct points into it. See
+[LIBRARY_REFERENCE.md](LIBRARY_REFERENCE.md#disk-loaded-abob-binary-bobs).
+
 ## Important limitations
 
 - Runtime only supports `DF0:` DD geometry (`1760` logical sectors).

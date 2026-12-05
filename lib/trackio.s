@@ -117,6 +117,9 @@ TrackIoInit:
     bra .done
 
 .fail:
+    ; StartDf0 may already have latched motor ON before home-seek/RDY failed.
+    ; initialized stays 0, so Done would be a no-op without this StopDisk.
+    bsr.w TrackIo_StopDisk
     move.w #-1,trackio_last_error
     moveq #-1,d0
 
@@ -134,14 +137,12 @@ TrackIoDone:
 
     lea CUSTOM,a5
 
-    tst.w trackio_initialized
-    beq .ok
-
+    ; Always StopDisk: Init-fail and DOS leftover spin leave motor ON with
+    ; trackio_initialized==0; the latch is idempotent.
     bsr.w TrackIo_StopDisk
     clr.w trackio_initialized
     move.w #-1,trackio_cached_track
 
-.ok:
     clr.w trackio_last_error
     moveq #0,d0
 

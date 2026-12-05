@@ -1,0 +1,31 @@
+// HAS <-> lib/bob.s interop declarations.
+// BOB (Blitter Object) runtime: create, paste, mirror, destroy, and
+// disk-loaded ABOB binary buffer parsing.
+
+// --- Error codes for BobBindFromBuffer / CreateBobFromBuffer ---
+const BOB_OK             =  0;
+const BOB_ERR_BAD_MAGIC  = -1;   // buffer does not start with 'ABOB'
+const BOB_ERR_BAD_VER    = -2;   // unsupported ABOB version (!= 1)
+const BOB_ERR_TRUNCATED  = -3;   // buf_size too small for declared geometry
+const BOB_ERR_BAD_GEOM   = -4;   // zero or invalid width/height/planes
+
+// --- Core BOB API ---
+extern func CreateBob(descriptor_ptr: int, save_background: int) -> int;
+extern func DestroyBob(handle: int) -> void;
+extern func PasteBob(handle: int, x: int, y: int, mode: int) -> void;
+extern func GetBobBackground(handle: int, x: int, y: int) -> void;
+extern func PasteBackground(handle: int, x: int, y: int) -> void;
+
+// --- Accessors ---
+extern func GetBobPalette(handle: int) -> int;
+extern func SetBobPalette(handle: int, palette_ptr: int) -> void;
+extern func GetBobWidth(handle: int) -> int;
+extern func GetBobHeight(handle: int) -> int;
+
+// --- Mirror ---
+extern func MirrorBobHorizontally(handle: int) -> int;
+extern func MirrorBobVertically(handle: int) -> int;
+
+// --- Disk-loaded ABOB binary buffer ---
+extern func BobBindFromBuffer(buf: int, buf_size: int, desc_out: int) -> int;
+extern func CreateBobFromBuffer(buf: int, buf_size: int, save_background: int) -> int;

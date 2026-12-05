@@ -933,6 +933,205 @@ DestroyBob:
     unlk a6
     rts
 
+; =============================================================================
+; BobBindFromBuffer(buf, buf_size, desc_out) -> int
+; Parses an ABOB binary blob in CHIP RAM into a CreateBob-compatible
+; 18-byte descriptor (DC.L data, DC.L mask, DC.L palette, DC.W w, DC.W h,
+; DC.W colors). No allocations — pointers aim into the buffer itself.
+;
+; Returns 0 on success, negative error on failure:
+;   -1  bad magic (not 'ABOB')
+;   -2  bad version (not 1)
+;   -3  truncated / buf_size too small
+;   -4  bad geometry (zero width/height/planes or planes > 5)
+;
+; Stack frame: 8(a6)=buf, 12(a6)=buf_size, 16(a6)=desc_out
+; =============================================================================
+    XDEF BobBindFromBuffer
+BobBindFromBuffer:
+    link a6,#0
+    movem.l d1-d4/a0-a2,-(sp)
+
+    move.l 8(a6),a0             ; a0 = buf
+    move.l 12(a6),d1            ; d1 = buf_size
+    move.l 16(a6),a2            ; a2 = desc_out
+
+    ; --- Check minimum header size (16 bytes) ---
+    cmp.l #16,d1
+    blt .bbfb_err_trunc
+
+    ; --- Check magic 'ABOB' ($41424F42) ---
+    cmp.l #$41424F42,(a0)
+    bne .bbfb_err_magic
+
+    ; --- Check version == 1 ---
+    cmp.w #1,4(a0)
+    bne .bbfb_err_version
+
+    ; --- Read geometry from header ---
+    move.w 6(a0),d2             ; d2 = width (conv_w)
+    move.w 8(a0),d3             ; d3 = height
+    move.w 10(a0),d4            ; d4 = planes
+
+    ; Validate geometry
+    tst.w d2
+    beq .bbfb_err_geom
+    tst.w d3
+    beq .bbfb_err_geom
+    tst.w d4
+    beq .bbfb_err_geom
+    cmp.w #5,d4
+    bhi .bbfb_err_geom
+
+    ; --- Compute expected sizes ---
+    ; max_colors at offset 12; must be non-zero and <= 32
+    moveq #0,d0
+    move.w 12(a0),d0           ; d0 = max_colors
+    tst.w d0
+    beq .bbfb_err_geom
+    cmp.w #32,d0
+    bhi .bbfb_err_geom
+
+    ; palette_size = max_colors * 2
+    move.l d0,d1
+    add.l d1,d1                ; d1 = palette bytes
+
+    ; header = 16, then palette, then data block, then mask block
+    ; data block payload: chunks_per_row * planes * height words + 4 (header)
+    ; mask block same size
+    ; chunks = (stored_w + 15) / 16  — but stored_w is first word of data block
+    ; For size validation use conv_w from header (which is >= stored_w)
+    move.w d2,d0
+    addi.w #15,d0
+    lsr.w #4,d0                ; d0 = chunks (from conv_w)
+    moveq #0,d1
+    move.w d0,d1               ; d1 = chunks (long)
+
+    ; words_per_row = chunks * planes
+    moveq #0,d0
+    move.w d4,d0               ; d0 = planes (long)
+    mulu d1,d0                 ; d0 = words per image row (chunks * planes)
+
+    ; total_data_words = words_per_row * height
+    moveq #0,d1
+    move.w d3,d1               ; d1 = height (long)
+    mulu d1,d0                 ; d0 = total planar words per block
+
+    ; block_bytes = total_data_words * 2 + 4 (header)
+    add.l d0,d0                ; d0 = payload bytes
+    addq.l #4,d0               ; + 4 for stored_w/h header
+
+    ; total_min = 16 (hdr) + palette_bytes + data_block + mask_block
+    moveq #0,d1
+    move.w 12(a0),d1           ; max_colors
+    add.l d1,d1                ; palette bytes
+
+    move.l d0,d4               ; d4 = one block size (data or mask)
+    add.l d0,d1                ; + data block
+    add.l d0,d1                ; + mask block
+    addi.l #16,d1              ; + header
+
+    ; Compare with buf_size
+    cmp.l 12(a6),d1
+    bgt .bbfb_err_trunc
+
+    ; --- Fill descriptor at (a2) ---
+    ; palette starts at buf + 16
+    lea 16(a0),a1              ; a1 = palette ptr
+
+    ; data block starts at buf + 16 + palette_bytes
+    moveq #0,d0
+    move.w 12(a0),d0           ; max_colors
+    add.l d0,d0                ; palette bytes
+    lea 16(a0,d0.l),a0        ; a0 = data block start (we consumed buf base)
+
+    ; desc_out +0: data_ptr (points to data block in buffer, including u16 w,h header)
+    move.l a0,(a2)
+
+    ; desc_out +4: mask_ptr = data_ptr + block_size
+    move.l a0,d0
+    add.l d4,d0                ; d0 = mask block start
+    move.l d0,4(a2)
+
+    ; desc_out +8: palette_ptr
+    move.l a1,8(a2)
+
+    ; desc_out +12: width (conv_w from header)
+    move.l 8(a6),a0            ; reload buf base for header reads
+    move.w 6(a0),12(a2)
+
+    ; desc_out +14: height
+    move.w 8(a0),14(a2)
+
+    ; desc_out +16: color_count (max_colors)
+    move.w 12(a0),16(a2)
+
+    moveq #0,d0
+    movem.l (sp)+,d1-d4/a0-a2
+    unlk a6
+    rts
+
+.bbfb_err_magic:
+    moveq #-1,d0
+    movem.l (sp)+,d1-d4/a0-a2
+    unlk a6
+    rts
+
+.bbfb_err_version:
+    moveq #-2,d0
+    movem.l (sp)+,d1-d4/a0-a2
+    unlk a6
+    rts
+
+.bbfb_err_trunc:
+    moveq #-3,d0
+    movem.l (sp)+,d1-d4/a0-a2
+    unlk a6
+    rts
+
+.bbfb_err_geom:
+    moveq #-4,d0
+    movem.l (sp)+,d1-d4/a0-a2
+    unlk a6
+    rts
+
+; =============================================================================
+; CreateBobFromBuffer(buf, buf_size, save_background) -> int
+; Convenience: BobBindFromBuffer into a stack-local descriptor, then CreateBob.
+; Returns handle (>0) on success, or negative error from BobBindFromBuffer,
+; or -1 (CreateBob failure).
+;
+; Stack frame: 8(a6)=buf, 12(a6)=buf_size, 16(a6)=save_background
+; =============================================================================
+    XDEF CreateBobFromBuffer
+CreateBobFromBuffer:
+    link a6,#-20                ; 18 bytes for descriptor, padded to 20
+    movem.l d1-d2/a0-a1,-(sp)
+
+    ; BobBindFromBuffer(buf, buf_size, &local_desc)
+    lea -20(a6),a0              ; a0 = descriptor on stack
+    move.l a0,-(sp)             ; push desc_out
+    move.l 12(a6),-(sp)        ; push buf_size
+    move.l 8(a6),-(sp)         ; push buf
+    jsr BobBindFromBuffer
+    lea 12(sp),sp               ; clean 3 longs
+
+    tst.l d0
+    bmi.s .cbfb_fail            ; negative = parse error, propagate
+
+    ; CreateBob(&local_desc, save_background)
+    move.l 16(a6),-(sp)        ; push save_background
+    lea -20(a6),a0
+    move.l a0,-(sp)             ; push descriptor_ptr
+    jsr CreateBob
+    addq.l #8,sp               ; clean 2 longs
+    ; d0 = handle or -1
+
+.cbfb_fail:
+    movem.l (sp)+,d1-d2/a0-a1
+    unlk a6
+    rts
+
 SCREEN_WIDTH320      = 320
 SCREEN_WIDTH640      = 640
 SCREEN_HEIGHT        = 256
