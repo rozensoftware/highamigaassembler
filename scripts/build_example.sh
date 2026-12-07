@@ -115,6 +115,8 @@ LIB_SOURCES=(
     "$LIB_DIR/bob_animation.s"
     "$LIB_DIR/textbob.s"
     "$LIB_DIR/ptplayer.s"
+    "$LIB_DIR/zx0.s"
+    "$LIB_DIR/unzx0_68000.s"
     "$LIB_DIR/timer.s"
     "$LIB_DIR/dos.s"
     "$LIB_DIR/fileio.s"
@@ -251,6 +253,10 @@ while [[ $changed -eq 1 ]]; do
                 dep="$LIB_DIR/takeover.s"
                 if [[ -z "${WANT_LIB[$dep]:-}" ]]; then add_dep "$dep"; changed=1; fi
                 ;;
+            zx0.s)
+                dep="$LIB_DIR/unzx0_68000.s"
+                if [[ -z "${WANT_LIB[$dep]:-}" ]]; then add_dep "$dep"; changed=1; fi
+                ;;
         esac
     done
 done
@@ -275,6 +281,8 @@ ORDERED_LIBS=(
     "$LIB_DIR/bob_animation.s"
     "$LIB_DIR/textbob.s"
     "$LIB_DIR/ptplayer.s"
+    "$LIB_DIR/zx0.s"
+    "$LIB_DIR/unzx0_68000.s"
     "$LIB_DIR/timer.s"
     "$LIB_DIR/dos.s"
     "$LIB_DIR/fileio.s"

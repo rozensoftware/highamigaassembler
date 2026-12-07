@@ -75,6 +75,10 @@ def texturepacker_atlas_importer() -> None:
     _run_tool("texturepacker_atlas_importer.py")
 
 
+def zx0_packer() -> None:
+    _run_tool("zx0_packer.py")
+
+
 def tile_importer() -> None:
     _run_tool("tile_importer.py")
 

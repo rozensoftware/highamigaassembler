@@ -155,8 +155,8 @@ bit 13) either.
 However, VERTB is CPU autovector **level 3**, strictly higher priority than
 the keyboard's **level 2** (`PORTS`). `lib/keyboard.s`'s `keyb_interrupt`
 handler is timing-critical: after reading a scancode it holds the `KDAT`
-handshake line active for a hard-coded ~90 microsecond busy-wait (4 raster
-lines, polled via `VHPOSR`) before releasing it - this is the real Amiga
+handshake line active for ~90 microseconds (CIA-A Timer B one-shot; not a
+byte-`VHPOSR` HPOS spin) before releasing it - this is the real Amiga
 keyboard's serial protocol handshake window, not an arbitrary delay. Because
 level 3 can **preempt** a lower-priority level 2 handler that is already
 running, a VERTB interrupt firing while `keyb_interrupt` is in the middle of

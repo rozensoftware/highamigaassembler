@@ -4,6 +4,30 @@ All notable changes to the HAS (High Assembler) project will be documented in th
 
 ## [Unreleased]
 
+### Added
+
+- **ZX0 v2 decompress + host packer**: `lib/zx0.s` (`Zx0Decompress`, a5-safe)
+  wraps vendored `lib/unzx0_68000.s` (Emmanuel Marty; zlib). Auto-link via
+  `amiga_toolchain` / `build_example.sh`. Host tool `tools/zx0_packer.py`
+  (`has-zx0-packer`) shells out to `zx0` or `salvador`; optional `--asm` /
+  `--embed` / `--chip`. Docs: [ZX0.md](ZX0.md). Smoke:
+  `examples/tests/compiler/zx0_smoke.has`.
+
+### Fixed
+
+- **`ReleaseSystem` copper/DMA before INTENA** (`lib/takeover.s`): restore OS
+  `COP1LC`/`COPJMP1` and DMA (`$8200` MASTER) before re-enabling INTENA, then
+  `Permit`/`Enable`, then `LoadView`+`WaitTOF`×2. Avoids a VERTB window against
+  leftover game copper on CLI exit (AGE ordering). `WaitTOF` stays after
+  `Enable` so graphics.library VERTB still works — same Abyssal lesson as not
+  calling `Disable()` before `WaitTOF` in `TakeSystem`.
+- **Keyboard handshake timing** (`lib/keyboard.s`): replace byte-`VHPOSR`
+  (HPOS) busy-wait with CIA-A Timer B ~90 µs one-shot. Leaves CIAB Timer B for
+  ptplayer (Abyssal audio path).
+- **`ScrollHorizontalScreen` docs**: document HRM requirement for
+  `DDFSTRT=$0030` + matching modulo when delay ≠ 0; stock `SetGraphicsMode`
+  DDF is not enough (`docs/SCROLL_FUNCTION.md`, `lib/graphics.s` notes).
+
 ## [1.0] - 2026-11-30
 
 ### Added

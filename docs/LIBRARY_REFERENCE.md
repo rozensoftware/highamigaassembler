@@ -35,6 +35,8 @@ Libraries with dedicated documentation are listed first; libraries documented he
 | `trackio.s`       | DOS-free raw floppy loader                | [TRACKIO_LIBRARY.md](TRACKIO_LIBRARY.md)             |
 | `ptplayer.s`      | ProTracker 2.3B music player              | this file                                            |
 | `audio.s`         | HAS-ABI music/SFX wrappers over ptplayer  | this file (`#import music` / `#import sound`)        |
+| `zx0.s`           | HAS-ABI ZX0 v2 decompress wrapper         | [ZX0.md](ZX0.md)                                     |
+| `unzx0_68000.s`   | ZX0 v2 68000 depacker (Marty)             | [ZX0.md](ZX0.md)                                     |
 | `font8x8.s`       | 8×8 pixel bitmap font data               | used via `SetFont` in `graphics.s`                   |
 | `font8x8_2.s`     | Alternative 8×8 font data                | used via `SetFont` in `graphics.s`                   |
 
@@ -1309,6 +1311,22 @@ call QuitAudio();
 | `SetMusicVolume(vol)` | `_mt_mastervol` (0–64) |
 
 Codegen emits CHIP sample/MOD fragments plus `music_table` / `sfx_table` whenever any music or sound import exists (empty table still `XDEF`'d for linking). Auto-link pulls in `ptplayer.s`. See [DEVELOPERS_GUIDE.md](DEVELOPERS_GUIDE.md) Asset `#import` and [import_audio_load_test.has](../examples/tests/compiler/import_audio_load_test.has).
+
+---
+
+## zx0.s / unzx0_68000.s — ZX0 v2 decompress
+
+`Zx0Decompress(src, dst)` expands a ZX0 **format v2** stream. Auto-links
+`unzx0_68000.s` (Emmanuel Marty; zlib). Does not clobber `a5`. Host packing:
+`has-zx0-packer` / `tools/zx0_packer.py` (requires `zx0` or `salvador` on PATH).
+
+```has
+extern func Zx0Decompress(src: u8*, dst: u8*) -> void;
+call Zx0Decompress(&packed, &dest);
+```
+
+Full usage, overlap caveats, and compressor install: [ZX0.md](ZX0.md).
+Smoke: [`zx0_smoke.has`](../examples/tests/compiler/zx0_smoke.has).
 
 ---
 

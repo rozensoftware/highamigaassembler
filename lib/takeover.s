@@ -179,17 +179,21 @@ TakeSystem:
 ; Output: none
 ; Description: Restores hardware control back to the operating system.
 ; Notes: Reverses the state saved by TakeSystem. Restores vectors via
-;        VBRBase before re-enabling interrupts.
+;        VBRBase, then OS copper + DMA, then INTENA. WaitTOF stays after
+;        Enable (graphics.library VERTB signal) — same rule as TakeSystem
+;        not Disable()-ing before WaitTOF (Abyssal hang). Copper-before-
+;        INTENA ordering adapted from AGE SystemRestore (MIT).
 ;----------------------------------------------------------------
               xdef       ReleaseSystem
 ReleaseSystem:
               movem.l    d0-a6,-(sp)
 
-              ; Silence hardware before restoring OS vectors
+              ; Silence IRQs and DMA before retargeting copper / restoring vectors
               move.w     #$7fff,INTENA(a5)            ; disable all interrupts
               move.w     #$7fff,INTREQ(a5)
               move.w     #$7fff,INTREQ(a5)            ; twice: A4000 chipset quirk
               move.w     #$7fff,ADKCON(a5)            ; clears ADKCON
+              move.w     #$7fff,DMACON(a5)            ; stop DMA while copper is switched
 
               ; Restore vectors relative to VBR before INTENA comes back
               move.l     VBRBase,a0
@@ -199,32 +203,43 @@ ReleaseSystem:
 
               bsr        ClearCPUCache
 
-              or.w       #$8000,old_dma               ; sets bit 15
-              move.w     old_dma,DMACON(a5)           ; restores saved DMA state
+              ; OS copper first (while DMA still off), then DMA, then INTENA —
+              ; avoids a VERTB window against leftover game copper on CLI exit.
+              move.l     gfx_base,d0
+              beq.s      .no_gfx_copper
+              move.l     d0,a6                        ; keep gfx base for later
+              lea        CUSTOM,a5
+              move.l     sys_coplist,COP1LC(a5)
+              move.w     #0,COPJMP1(a5)
+.no_gfx_copper:
 
-              or.w       #$8000,old_intena            ; sets bit 15
-              or.w       #$8000,old_intreq
-              or.w       #$8000,old_adkcon
-              or.w       #%10000000,old_ciaa_icr
-              move.w     old_intena,INTENA(a5)        ; restores saved interrupts state
-              move.w     old_intreq,INTREQ(a5)
-              move.w     old_adkcon,ADKCON(a5)        ; restores old value of ADKCON
-              move.b     old_ciaa_icr,CIAAICR
+              move.w     old_dma,d0
+              or.w       #$8200,d0                    ; SETCLR + DMAEN (MASTER)
+              move.w     d0,DMACON(a5)
+
+              move.w     old_intena,d0
+              or.w       #$c000,d0                    ; SETCLR + INTEN
+              move.w     d0,INTENA(a5)
+              move.w     old_intreq,d0
+              or.w       #$8000,d0
+              move.w     d0,INTREQ(a5)
+              move.w     old_adkcon,d0
+              or.w       #$8000,d0
+              move.w     d0,ADKCON(a5)
+              move.b     old_ciaa_icr,d0
+              or.b       #%10000000,d0
+              move.b     d0,CIAAICR
 
               move.l     ExecBase,a6                  ; base address of Exec
               jsr        _LVOPermit(a6)               ; enables O.S. multitasking
-              jsr        _LVOEnable(a6)               ; enables O.S. interrupts
+              jsr        _LVOEnable(a6)               ; pair TakeSystem's Disable
 
               move.l     gfx_base,d0
               beq.s      .no_gfx_restore
               move.l     d0,a6
               jsr        _LVODisownBlitter(a6)        ; release Blitter ownership
 
-              ; Restart OS copper, then restore the saved View
-              lea        CUSTOM,a5
-              move.l     sys_coplist,COP1LC(a5)       ; restores the system copperlist
-              move.w     #0,COPJMP1(a5)               ; starts the system copperlist
-
+              ; Restore ActiView only after Enable — WaitTOF needs VERTB
               move.l     saved_view,a1
               jsr        _LVOLoadView(a6)
               jsr        _LVOWaitTOF(a6)

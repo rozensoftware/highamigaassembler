@@ -55,6 +55,8 @@ _DEFAULT_LIB_ORDER: Sequence[str] = (
     "collision.s",
     "ptplayer.s",
     "audio.s",
+    "zx0.s",
+    "unzx0_68000.s",
     "timer.s",
     "dos.s",
     "fileio.s",
@@ -84,6 +86,7 @@ _LIB_DEPS: Dict[str, Sequence[str]] = {
     "collision.s": ("bob.s", "graphics.s"),
     "ptplayer.s": ("takeover.s",),
     "audio.s": ("ptplayer.s",),
+    "zx0.s": ("unzx0_68000.s",),
     "fileio.s": ("dos.s",),
     "trackio.s": ("helpers.s",),
 }

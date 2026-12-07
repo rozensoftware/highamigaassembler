@@ -923,6 +923,11 @@ FillPlayfield:
 ;    from - direction only exists in the caller's own px sequence over
 ;    time). This sets the sub-16-pixel phase only, not an absolute scroll
 ;    position.
+;    HRM: when delay != 0 the fetch window needs DDFSTRT=$0030 (extra word)
+;    and a matching BPL1MOD/BPL2MOD. SetGraphicsMode leaves stock DDF
+;    $0038/$003C; calling this with |px|>0 without that setup can leave a
+;    left-edge gap. This API does not change DDF/mod — document or add a
+;    dedicated EnableHardwareHScroll helper before relying on fine scroll.
 ; -----------------------------------------------------------------------------
 ScrollHorizontalScreen:
     link a6,#0

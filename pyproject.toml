@@ -50,6 +50,7 @@ has-sprite-strip-importer = "hasc.tool_runner:sprite_strip_importer"
 has-texturepacker-atlas-importer = "hasc.tool_runner:texturepacker_atlas_importer"
 has-tile-importer = "hasc.tool_runner:tile_importer"
 has-tiled-map-importer = "hasc.tool_runner:tiled_map_importer"
+has-zx0-packer = "hasc.tool_runner:zx0_packer"
 has-gui-creator = "guicreator.__main__:main"
 
 [project.urls]

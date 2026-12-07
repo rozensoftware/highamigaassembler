@@ -378,6 +378,11 @@ extern func ScrollHorizontalScreen(px: int) -> int;
 - **Scope:** this only sets the hardware delay - it does **not** move bitplane pointers or touch
   `BPL1MOD`/`BPL2MOD`. Continuous smooth scrolling beyond one 16-pixel cell still requires the
   caller to step its own bitplane pointers, exactly like the classic OCS scrolling technique.
+- **DDF / modulo (HRM):** when the delay nibble is non-zero, the playfield fetch needs
+  `DDFSTRT=$0030` (one extra word) and a matching bitplane modulo. `SetGraphicsMode` leaves the
+  normal non-scroll fetch (`$0038` lores/dual, `$003C` hires). Using `ScrollHorizontalScreen` with
+  `|px| > 0` without switching DDF/mod can show a left-edge gap. This function does not change
+  DDF or mod; treat fine scroll as incomplete until the caller (or a future helper) sets them up.
 - **Direction caveat:** the current implementation maps both signs to the
   same delay value. Source comments and example comments describe opposite
   visual directions for positive and negative inputs, but that distinction is

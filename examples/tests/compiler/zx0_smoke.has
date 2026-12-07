@@ -1,0 +1,30 @@
+// Compile/link smoke: Zx0Decompress auto-links lib/zx0.s + unzx0_68000.s.
+// Payload bytes match examples/tests/compiler/zx0_assets/payload.bin.zx0
+// (regenerate with: has-zx0-packer ... --asm ... --embed).
+
+bss zx0_smoke_bss:
+    zx0_out.b[64]
+
+code main:
+    extern func Zx0Decompress(src: u8*, dst: u8*) -> void;
+    extern var zx0_smoke_payload: u8;
+
+    asm {
+        jsr main
+        rts
+    }
+
+    proc main() -> int {
+        call Zx0Decompress(&zx0_smoke_payload, &zx0_out);
+        return 0;
+    }
+
+    // Compressed "HAS ZX0 smoke OK\n" (ZX0 v2, 21 bytes).
+    asm {
+        SECTION zx0_smoke_payload_zx0,DATA
+        CNOP 0,4
+zx0_smoke_payload:
+        DC.B $01,$d5,$48,$41,$53,$20,$5a,$58,$30,$20,$73,$6d,$6f,$6b,$65,$20
+        DC.B $4f,$4b,$0a,$55,$60
+zx0_smoke_payload_end:
+    }
