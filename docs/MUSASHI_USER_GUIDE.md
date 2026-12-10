@@ -163,6 +163,67 @@ Reference examples:
 - `examples/runtime_musashi/smoke_mmio_pass.has`
 - `examples/runtime_musashi/proc_math_branch_pass.has`
 
+## HAS line breakpoints (hasc --debug)
+
+Compile with `--debug` to emit stable `__has_Ln:` labels and a sidecar
+`<out>.hasmap.json` (**format 2**: line → label, plus `globals` / `procs` frame maps).
+After Musashi assemble/symbol emit, the IDE maps lines to absolute PCs for gutter
+breakpoints and **Step Over (HAS)**, and resolves locals/globals when stopped.
+
+```bash
+.venv/bin/python3 -m hasc.cli myprog.has --debug -o build/myprog.s
+# also writes build/myprog.hasmap.json
+```
+
+RozGEfAC Musashi Run always passes `--debug`. Click the editor gutter for a red
+bullet; **F10** steps to the next mapped HAS statement (Shift+F10 = one CPU insn).
+
+### Variables (locals / globals)
+
+When the Musashi session stops, the CPU Debug **Variables** tab shows:
+
+- **Globals** — labeled data/bss symbols (address from `.symbols.json`, value via `mem_read`)
+- **Params / locals** — for the current procedure (largest proc symbol ≤ PC): frame slots
+  at `frame_reg + offset` (`a4`/`a6`), stack params at `a6 + offset`, native register params from regs
+
+v1 limits: read-only scalars/pointers; structs/arrays as raw hex; no watches/writes;
+soft-inline `__inl*` slots are omitted. No runner protocol change — decode uses existing
+`regs` + `mem_read`.
+
+## Interactive debug daemon
+
+The same runner binary supports a JSON-lines debug session (Linux):
+
+```bash
+./scripts/build_musashi_sandbox.sh examples/runtime_musashi/proc_math_branch_pass.has /tmp/ms
+./build/has-musashi-runner /tmp/ms/proc_math_branch_pass.bin \
+  --debug --symbols /tmp/ms/proc_math_branch_pass.symbols.json
+```
+
+Then send one JSON object per stdin line, for example:
+
+```json
+{"id":1,"cmd":"status"}
+{"id":2,"cmd":"break_add","label":"run_test"}
+{"id":3,"cmd":"continue"}
+{"id":4,"cmd":"step"}
+{"id":5,"cmd":"disasm","count":8}
+{"id":6,"cmd":"mem_read","addr":65536,"length":32}
+{"id":7,"cmd":"quit"}
+```
+
+Commands: `status` / `regs_get`, `step`, `continue`, `break_add` / `break_remove` / `break_list`,
+`mem_read` / `mem_write`, `disasm`, `symbols` / `symbols_load`, `regs_set`, `reset`, `quit`.
+
+RozGEfAC: **Run → Run in Musashi…** (Ctrl+F5) opens the **CPU Debug** dock over the current `.has` tab.
+
+## Symbol maps
+
+`scripts/emit_musashi_symbols.py` reads a `vasm -L` listing and writes
+`<name>.symbols.json` with absolute addresses (`load` + section offset).
+`scripts/build_musashi_sandbox.sh` and `scripts/test_runtime_musashi.sh` emit these maps
+next to the flat `.bin`.
+
 ## Related documents
 
 - Technical overview: `docs/MUSASHI_RUNTIME_TESTING.md`

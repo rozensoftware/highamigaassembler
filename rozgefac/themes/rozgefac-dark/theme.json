@@ -1,0 +1,22 @@
+{
+  "name": "rozgefac-dark",
+  "display_name": "RozGEfAC Dark",
+  "tokens": {
+    "bg_window": "#1a1d23",
+    "bg_panel": "#22262e",
+    "bg_input": "#12151a",
+    "bg_tab": "#2a303a",
+    "bg_tab_active": "#343b48",
+    "fg_primary": "#e6e2d6",
+    "fg_muted": "#9aa3b2",
+    "accent": "#e8a838",
+    "accent_dim": "#b07820",
+    "amiga_blue": "#0055aa",
+    "amiga_orange": "#ff8800",
+    "border": "#3a4250",
+    "danger": "#d45454",
+    "success": "#5aaf6a",
+    "font_ui": "IBM Plex Sans, DejaVu Sans, sans-serif",
+    "font_mono": "IBM Plex Mono, DejaVu Sans Mono, monospace"
+  }
+}

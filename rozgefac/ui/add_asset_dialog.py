@@ -1,0 +1,291 @@
+"""Add project asset → ensure under assets/ + #import in rozgefac_assets.has."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFileDialog,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from rozgefac.services.asset_registry import (
+    IMPORT_KINDS,
+    add_entry,
+    copy_into_assets,
+    ensure_atlas_companion_png,
+    guess_kind,
+    load_registry,
+    parse_options_string,
+    project_relative,
+    sanitize_label,
+    unique_label,
+)
+from rozgefac.ui.import_options_form import ImportOptionsForm
+
+
+def _is_under_assets(project_root: Path, path: Path) -> bool:
+    try:
+        path.resolve().relative_to((Path(project_root) / "assets").resolve())
+        return True
+    except ValueError:
+        return False
+
+
+class AddAssetDialog(QDialog):
+    def __init__(
+        self,
+        parent: QWidget | None,
+        *,
+        project_root: Path,
+        initial_source: Path | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Add Asset")
+        self.resize(580, 640)
+        self._root = Path(project_root)
+        self._added_rel: str | None = None
+        self._updating_kind = False
+
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+
+        self._source = QLineEdit(str(initial_source) if initial_source else "")
+        browse = QPushButton("…")
+        browse.clicked.connect(self._browse)
+        row = QHBoxLayout()
+        row.addWidget(self._source, 1)
+        row.addWidget(browse)
+        wrap = QWidget()
+        wrap.setLayout(row)
+        form.addRow("Source file", wrap)
+
+        self._kind = QComboBox()
+        for k in IMPORT_KINDS:
+            self._kind.addItem(k, k)
+        form.addRow("Kind", self._kind)
+
+        self._label = QLineEdit()
+        form.addRow("Label", self._label)
+
+        self._overwrite = QCheckBox("Overwrite if assets/ file exists")
+        form.addRow("", self._overwrite)
+
+        layout.addLayout(form)
+
+        opts_box = QGroupBox("Import options")
+        opts_layout = QVBoxLayout(opts_box)
+        self._opts = ImportOptionsForm()
+        opts_layout.addWidget(self._opts)
+        layout.addWidget(opts_box)
+
+        self._hint = QLabel("")
+        self._hint.setWordWrap(True)
+        layout.addWidget(self._hint)
+        self._refresh_hint()
+
+        self._kind.currentIndexChanged.connect(self._on_kind_changed)
+        self._source.textChanged.connect(self._on_source_changed)
+        if initial_source:
+            self._on_source_changed(str(initial_source))
+        else:
+            self._opts.set_kind(str(self._kind.currentData()), apply_defaults=True)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self._accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _refresh_hint(self) -> None:
+        source = Path(self._source.text().strip()).expanduser()
+        if source.is_file() and _is_under_assets(self._root, source):
+            self._hint.setText(
+                "File is already under assets/ — Add will register a #import in "
+                "rozgefac_assets.has (no copy; atlas PNG beside it is left as-is).\n"
+                'Ensure main .has has: #include "rozgefac_assets.has";'
+            )
+            self._overwrite.setEnabled(False)
+        else:
+            self._hint.setText(
+                "File is copied into assets/ (if needed) and a #import is written to "
+                "rozgefac_assets.has.\n"
+                "Atlas .xml also copies the companion sheet PNG (imagePath) into assets/ "
+                "(skipped if it is already there).\n"
+                'Ensure main .has has: #include "rozgefac_assets.has";'
+            )
+            self._overwrite.setEnabled(True)
+
+    def _browse(self) -> None:
+        start = self._source.text() or str(self._root)
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Asset file",
+            start,
+            "Assets (*.png *.iff *.ilbm *.mod *.raw *.8svx *.tmx *.xml *.jpg *.gif *.bmp);;All (*.*)",
+        )
+        if path:
+            self._source.setText(path)
+
+    def _sync_atlas_xml(self, path: Path | None = None) -> None:
+        """Feed TexturePacker XML into the atlas frame checklist when kind=atlas."""
+        if str(self._kind.currentData()) != "atlas":
+            self._opts.set_atlas_xml(None)
+            return
+        if path is None:
+            path = Path(self._source.text().strip()).expanduser()
+        self._opts.set_atlas_xml(path if path.is_file() else None)
+
+    def _on_kind_changed(self, _index: int = 0) -> None:
+        if self._updating_kind:
+            return
+        kind = str(self._kind.currentData())
+        self._opts.set_kind(kind, apply_defaults=True)
+        self._sync_atlas_xml()
+
+    def _on_source_changed(self, text: str) -> None:
+        path = Path(text.strip())
+        self._refresh_hint()
+        if not path.name:
+            return
+        kind = guess_kind(path) if path.suffix else "bob"
+        self._updating_kind = True
+        idx = self._kind.findData(kind)
+        if idx >= 0:
+            self._kind.setCurrentIndex(idx)
+        self._updating_kind = False
+        reg = load_registry(self._root)
+        existing = None
+        if path.is_file() and _is_under_assets(self._root, path):
+            rel = project_relative(self._root, path)
+            entries = reg.find_by_path(rel)
+            if entries:
+                existing = entries[0]
+        if existing is not None:
+            self._label.setText(existing.label)
+            idx = self._kind.findData(existing.kind)
+            if idx >= 0:
+                self._updating_kind = True
+                self._kind.setCurrentIndex(idx)
+                self._updating_kind = False
+            self._opts.set_kind(existing.kind, apply_defaults=False)
+            self._sync_atlas_xml(path)
+            self._opts.set_from_options_string(existing.options)
+        else:
+            self._label.setText(unique_label(reg, sanitize_label(path.stem)))
+            self._opts.set_kind(kind, apply_defaults=True)
+            self._sync_atlas_xml(path)
+
+    def _accept(self) -> None:
+        source = Path(self._source.text().strip()).expanduser()
+        if not source.is_file():
+            QMessageBox.warning(self, "Add Asset", f"File not found:\n{source}")
+            return
+        kind = str(self._kind.currentData())
+        label = sanitize_label(self._label.text().strip() or source.stem)
+        options = self._opts.to_options_string()
+        if kind == "atlas" and self._opts.atlas_filter_needs_selection():
+            QMessageBox.warning(
+                self,
+                "Add Asset",
+                "Frame filter is on but no frames are checked.\n"
+                "Select at least one frame, or turn off “Import only selected frames”.",
+            )
+            return
+        reg = load_registry(self._root)
+
+        atlas_png_missing = False
+        try:
+            if _is_under_assets(self._root, source):
+                xml_dest = source.resolve()
+                rel = project_relative(self._root, source)
+            else:
+                xml_dest = copy_into_assets(
+                    self._root,
+                    source,
+                    overwrite=self._overwrite.isChecked(),
+                )
+                rel = project_relative(self._root, xml_dest)
+
+            if kind == "atlas":
+                opts = parse_options_string(options or "")
+                atlas_png = opts.get("atlas_png")
+                atlas_png_opt = atlas_png if isinstance(atlas_png, str) else None
+                png_dest = ensure_atlas_companion_png(
+                    self._root,
+                    source,
+                    xml_dest,
+                    atlas_png=atlas_png_opt,
+                    overwrite=self._overwrite.isChecked(),
+                )
+                atlas_png_missing = png_dest is None
+
+            other = reg.find_by_label(label)
+            if other is not None and other.path.replace("\\", "/") != rel.replace("\\", "/"):
+                label = unique_label(reg, label)
+
+            add_entry(reg, kind=kind, rel_path=rel, label=label, options=options)
+            self._added_rel = rel
+        except FileExistsError as exc:
+            QMessageBox.warning(
+                self,
+                "Add Asset",
+                f"Already exists (enable overwrite):\n{exc}",
+            )
+            return
+        except OSError as exc:
+            QMessageBox.critical(self, "Add Asset", str(exc))
+            return
+
+        if kind == "atlas" and atlas_png_missing:
+            QMessageBox.warning(
+                self,
+                "Add Asset",
+                "Atlas XML was added, but the companion PNG was not found beside it "
+                "(TextureAtlas imagePath / atlas_png). Copy the sheet into assets/ "
+                "next to the XML or set atlas_png.",
+            )
+
+        if kind in {"music", "sound"}:
+            QMessageBox.information(
+                self,
+                "Add Asset",
+                "Music/sound imports need audio + ptplayer in the link list "
+                "(Project libs / rozgefac.mk).",
+            )
+        self.accept()
+
+    def added_relative_path(self) -> str | None:
+        return self._added_rel
+
+
+def run_add_asset(host, *, initial: Path | None = None) -> bool:
+    """Show dialog; return True if an asset was added/linked."""
+    project = host.project
+    if not project.is_open or project.root is None:
+        QMessageBox.information(host.main_window, "Add Asset", "Open a project first.")
+        return False
+    dlg = AddAssetDialog(
+        host.main_window,
+        project_root=project.root,
+        initial_source=initial,
+    )
+    if dlg.exec():
+        from rozgefac.services.asset_registry import reload_open_assets_has
+
+        reload_open_assets_has(host)
+        return True
+    return False

@@ -1,0 +1,11 @@
+// {{PROJECT_NAME}} — RozGEfAC project stub
+// Assets: edit via IDE (rozgefac_assets.has) or #import here.
+// Libs are linked via Makefile / rozgefac.mk.
+
+#include "rozgefac_assets.has";
+
+code main:
+    proc main() -> int {
+        // TODO: TakeSystem / game loop / ReleaseSystem
+        return 0;
+    }

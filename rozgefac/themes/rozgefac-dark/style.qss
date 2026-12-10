@@ -1,0 +1,134 @@
+/* RozGEfAC Dark — warm phosphor on gunmetal; Amiga-blue accents */
+
+QWidget {
+    background-color: ${bg_window};
+    color: ${fg_primary};
+    font-family: ${font_ui};
+    font-size: 13px;
+}
+
+QMainWindow, QDialog {
+    background-color: ${bg_window};
+}
+
+QMenuBar {
+    background-color: ${bg_panel};
+    color: ${fg_primary};
+    border-bottom: 1px solid ${border};
+}
+
+QMenuBar::item:selected {
+    background-color: ${amiga_blue};
+    color: ${fg_primary};
+}
+
+QMenu {
+    background-color: ${bg_panel};
+    border: 1px solid ${border};
+}
+
+QMenu::item:selected {
+    background-color: ${amiga_blue};
+}
+
+QToolBar {
+    background-color: ${bg_panel};
+    border-bottom: 1px solid ${border};
+    spacing: 6px;
+}
+
+QStatusBar {
+    background-color: ${bg_panel};
+    color: ${fg_muted};
+    border-top: 1px solid ${border};
+}
+
+QDockWidget {
+    titlebar-close-icon: none;
+    color: ${fg_primary};
+}
+
+QDockWidget::title {
+    background-color: ${bg_tab};
+    padding: 6px;
+    border: 1px solid ${border};
+}
+
+QTabWidget::pane {
+    border: 1px solid ${border};
+    background-color: ${bg_panel};
+}
+
+QTabBar::tab {
+    background-color: ${bg_tab};
+    color: ${fg_muted};
+    padding: 6px 12px;
+    border: 1px solid ${border};
+    margin-right: 2px;
+}
+
+QTabBar::tab:selected {
+    background-color: ${bg_tab_active};
+    color: ${accent};
+    border-bottom-color: ${bg_tab_active};
+}
+
+QTreeView, QListView, QPlainTextEdit, QTextEdit {
+    background-color: ${bg_input};
+    color: ${fg_primary};
+    border: 1px solid ${border};
+    selection-background-color: ${amiga_blue};
+    selection-color: ${fg_primary};
+    font-family: ${font_mono};
+}
+
+QHeaderView::section {
+    background-color: ${bg_tab};
+    color: ${fg_muted};
+    padding: 4px;
+    border: 1px solid ${border};
+}
+
+QPushButton {
+    background-color: ${bg_tab};
+    color: ${fg_primary};
+    border: 1px solid ${border};
+    padding: 6px 12px;
+    border-radius: 2px;
+}
+
+QPushButton:hover {
+    border-color: ${accent};
+    color: ${accent};
+}
+
+QPushButton:pressed {
+    background-color: ${amiga_blue};
+}
+
+QLabel#welcomeTitle {
+    color: ${accent};
+    font-size: 22px;
+    font-weight: bold;
+}
+
+QLabel#welcomeSubtitle {
+    color: ${fg_muted};
+    font-size: 14px;
+}
+
+QScrollBar:vertical {
+    background: ${bg_panel};
+    width: 10px;
+    margin: 0;
+}
+
+QScrollBar::handle:vertical {
+    background: ${border};
+    min-height: 24px;
+    border-radius: 2px;
+}
+
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0;
+}

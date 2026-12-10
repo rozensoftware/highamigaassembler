@@ -88,8 +88,15 @@ while IFS= read -r raw || [[ -n "$raw" ]]; do
     echo "[runtime] flatten sections for -Fbin"
     "$PYTHON_BIN" "$ROOT/scripts/flatten_asm_for_musashi.py" "$asm" -o "$asm_flat"
 
-    echo "[runtime] assemble $base -> flat bin"
-    "$VASM_BIN" "-m$HASC_CPU" -Fbin -o "$bin" "$asm_flat" >/dev/null
+    lst="$BUILD_DIR/$base.lst"
+    map="$BUILD_DIR/$base.symbols.json"
+
+    echo "[runtime] assemble $base -> flat bin + listing"
+    "$VASM_BIN" "-m$HASC_CPU" -Fbin -L "$lst" -o "$bin" "$asm_flat" >/dev/null
+
+    echo "[runtime] emit symbols $base"
+    "$PYTHON_BIN" "$ROOT/scripts/emit_musashi_symbols.py" "$lst" \
+        -o "$map" --load 0x10000 --entry 0x10000 --cpu "$HASC_CPU" >/dev/null
 
     echo "[runtime] execute $base"
     if "$RUNNER_BIN" "$bin" --cpu "$MUSASHI_CPU" --cycles "$CYCLE_BUDGET" >/dev/null; then

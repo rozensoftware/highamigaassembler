@@ -19,7 +19,7 @@ The extension enables developers to work efficiently with HAS source files by of
 - Language commands vs declarations vs sections each use distinct colors (`call`/`if`/`return`, `proc`/`func`/`interrupt`, `code`/`data`/`bss`)
 - Procedure modifiers `native` and `inline` are highlighted distinctly
 - Preprocessor directives: `#include`, `#warning`/`#error`/`#pragma`, conditionals (`#if`/`#ifdef`/`#ifndef`/`#else`/`#endif`), and `#import`
-- `#import` highlighting for `bob`/`palette`/`sprite`/`atlas`/`tileset`/`tilemap`/`font`, plus `as`, options, and labels
+- `#import` highlighting for `bob`/`palette`/`sprite`/`atlas`/`tileset`/`tilemap`/`font`/`music`/`sound`, plus `as`, options, and labels
 - Inside `asm { }`: m68k instructions (e.g. `move`/`jsr`) vs assembler pseudo-ops (`dc`/`ds`/`xdef`/`section`) — different colors; case-insensitive
 - Number formats: decimal, `$`/`0x` hex, and `%` binary
 - Strings, comments (`//`), size suffixes (`.b`, `.w`, `.l`), registers (`d0`–`d7`, `a0`–`a7`, `sp`/`pc`)
@@ -141,11 +141,14 @@ TakeSystem:
 - Case sensitive (procedure names must match exactly)
 - Pattern matching only (simple regex, not full AST)
 - Workspace scope only (no external libraries)
-- `#import image`, `#import music`, and `#import sound` are not yet highlighted as import kinds
+- `#import image` is not yet highlighted as an import kind
 - Shift+F12 opens only the first raw match; declarations may be counted twice
 - No rename refactoring yet
 
 ## Version History
+
+### Unreleased
+- Added `#import music` and `#import sound` kind highlighting
 
 ### 0.1.1
 - `#import bob|palette|sprite|atlas|tileset|tilemap|font` highlighting (directive, kind, `as`, options, labels)

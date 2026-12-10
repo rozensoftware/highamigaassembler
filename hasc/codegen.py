@@ -26,16 +26,23 @@ class CodeGenError(Exception):
 
 class CodeGen:
     def __init__(self, module: ast.Module, target: TargetSpec = DEFAULT_TARGET,
-                 node_lines: dict = None, source_lines: list = None, annotate: bool = False):
+                 node_lines: dict = None, source_lines: list = None, annotate: bool = False,
+                 debug: bool = False):
         self.print_debug = False  # Set to True to enable debug printing
         self.module = module
         self.target = target
         self.lines = []
-        # --annotate debug aid: comment-only source-line/loop-end annotations.
-        # No effect whatsoever on generated instructions when annotate=False.
-        self.annotate = annotate
+        # --annotate / --debug: source-line comments. --debug also emits __has_Ln labels.
+        # No effect on generated instructions when both are False.
+        self.debug = bool(debug)
+        self.annotate = bool(annotate) or self.debug
         self.node_lines = node_lines if node_lines is not None else {}
         self.source_lines = source_lines if source_lines is not None else []
+        # Sidecar map for --debug: [{line, label}, ...] (first label wins per line).
+        self.hasmap_entries: list = []
+        self._hasmap_lines_emitted: set = set()
+        # Format-2 variable map filled during gen() when debug=True.
+        self.hasmap_procs: list = []
         self.proc_sigs = self._build_proc_signatures(module)
         self.procs_by_name = self._build_procs_by_name(module)
         self.array_dims = self._build_array_dimensions(module)
@@ -775,7 +782,7 @@ class CodeGen:
         return indent + stripped
 
     def _emit_source_line_comment(self, stmt, indent=""):
-        """--annotate aid: emit '; L{n}: {source text}' for stmt if a line is known."""
+        """--annotate/--debug aid: emit '; L{n}: {source text}' for stmt if a line is known."""
         if not self.annotate:
             return
         line = self.node_lines.get(id(stmt))
@@ -788,6 +795,155 @@ class CodeGen:
             self.emit(indent + f"; L{line}: {text}")
         else:
             self.emit(indent + f"; L{line}:")
+
+    def _emit_debug_line_label(self, stmt, indent=""):
+        """--debug: emit stable ``__has_L{n}:`` once per source line and record hasmap."""
+        if not self.debug:
+            return
+        line = self.node_lines.get(id(stmt))
+        if line is None:
+            return
+        if line in self._hasmap_lines_emitted:
+            return
+        self._hasmap_lines_emitted.add(line)
+        label = f"__has_L{line}"
+        # Labels are column-0 so vasm listing / symbol tables pick them up cleanly.
+        self.emit(f"{label}:")
+        self.hasmap_entries.append({"line": int(line), "label": label})
+
+    def _global_debug_entry(self, var) -> dict:
+        """Build a hasmap globals[] entry for a data/bss variable."""
+        if isinstance(var, ast.StructVarDecl):
+            struct_size, _ = self._struct_size_and_offsets(var)
+            count = 1
+            if var.dimensions:
+                for dim in var.dimensions:
+                    count *= int(dim) if not isinstance(dim, str) else 1
+            return {
+                "name": var.name,
+                "type": "struct",
+                "size": int(struct_size * count),
+                "label": var.name,
+            }
+        size_map = {"b": 1, "w": 2, "l": 4}
+        type_name = getattr(var, "type_name", None)
+        if type_name:
+            elem_size = ast.type_size(type_name)
+            type_str = type_name
+        else:
+            suf = getattr(var, "size_suffix", None) or getattr(var, "size", None) or "l"
+            if suf not in size_map:
+                # BSS byte-count form or unknown — treat as byte blob.
+                try:
+                    return {
+                        "name": var.name,
+                        "type": "byte",
+                        "size": int(suf),
+                        "label": var.name,
+                    }
+                except (TypeError, ValueError):
+                    suf = "l"
+            elem_size = size_map[suf]
+            type_str = {"b": "byte", "w": "word", "l": "long"}[suf]
+        count = 1
+        if getattr(var, "is_array", False) and var.dimensions:
+            for dim in var.dimensions:
+                if isinstance(dim, str):
+                    dim = self.constants.get(dim, 1)
+                count *= int(dim)
+        return {
+            "name": var.name,
+            "type": type_str,
+            "size": int(elem_size * count),
+            "label": var.name,
+        }
+
+    def _collect_hasmap_globals(self) -> list:
+        """Walk module data/bss sections for format-2 globals[]."""
+        out = []
+        seen = set()
+        for item in self.module.items:
+            if isinstance(item, (ast.DataSection, ast.BssSection)):
+                for var in item.variables:
+                    if var.name in seen:
+                        continue
+                    seen.add(var.name)
+                    out.append(self._global_debug_entry(var))
+        return out
+
+    def _record_proc_debug(self, proc, params, locals_info, saved_reg_params, frame_reg: str):
+        """Append one procs[] entry for hasmap format 2 (skip soft-inline outlines)."""
+        if not self.debug:
+            return
+        if proc.name in self._omit_inline_outlines:
+            return
+
+        params_out = []
+        stack_params = [
+            p for p in params
+            if not (p.register and p.register != "None")
+        ]
+        for p in params:
+            reg = p.register if p.register and p.register != "None" else None
+            ptype = p.ptype or "int"
+            size = 4 if (ptype.endswith("*") or ptype == "ptr") else ast.type_size(ptype)
+            entry = {"name": p.name, "type": ptype, "size": int(size)}
+            if proc.native and reg:
+                entry["kind"] = "reg"
+                entry["reg"] = reg
+            elif p.name in saved_reg_params:
+                _reg, offset = saved_reg_params[p.name]
+                entry["kind"] = "frame"
+                entry["offset"] = -int(offset)
+            elif p in stack_params:
+                idx = stack_params.index(p)
+                entry["kind"] = "stack"
+                entry["offset"] = 8 + 4 * idx
+            elif reg:
+                # Non-native with register but not spilled (should not happen); treat as reg.
+                entry["kind"] = "reg"
+                entry["reg"] = reg
+            else:
+                entry["kind"] = "stack"
+                entry["offset"] = 8
+            params_out.append(entry)
+
+        saved_names = set(saved_reg_params.keys())
+        locals_out = []
+        for name, vtype, offset in locals_info:
+            if name.startswith("__inl"):
+                continue
+            if name in saved_names:
+                continue
+            vtype = vtype or "int"
+            size = 4 if (str(vtype).endswith("*") or vtype == "ptr") else ast.type_size(vtype)
+            locals_out.append({
+                "name": name,
+                "type": vtype,
+                "size": int(size),
+                "kind": "frame",
+                "offset": -int(offset),
+            })
+
+        self.hasmap_procs.append({
+            "name": proc.name,
+            "frame_reg": frame_reg,
+            "locals": locals_out,
+            "params": params_out,
+        })
+
+    def build_hasmap(self, source_file: str) -> dict:
+        """Return format-2 HAS line + variable map for the sidecar JSON.
+
+        Format 1 consumers only need ``entries``; ``globals``/``procs`` are additive.
+        """
+        return {
+            "format": 2,
+            "file": source_file,
+            "entries": list(self.hasmap_entries),
+            "globals": self._collect_hasmap_globals(),
+            "procs": list(self.hasmap_procs),
+        }
 
     def _normalize_expr(self, expr):
         """Normalize parser-specific or placeholder nodes into our AST types.
@@ -3367,6 +3523,8 @@ class CodeGen:
     def _emit_stmt(self, stmt, params, locals_info, proc, indent, is_void, frame_reg="a6"):
         """Emit a single statement within a procedure."""
         self.current_stmt_line = self.node_lines.get(id(stmt), self.current_stmt_line)
+        if self.debug:
+            self._emit_debug_line_label(stmt, indent)
         if self.annotate:
             self._emit_source_line_comment(stmt, indent)
         if isinstance(stmt, ast.VarDecl):
@@ -5009,6 +5167,10 @@ class CodeGen:
                             # any other candidate would be clobbered without being preserved.
                             frame_reg = "a6"
 
+                        self._record_proc_debug(
+                            it, params, locals_info, saved_reg_params, frame_reg,
+                        )
+
                         # If using a4 as frame register, we need extra space in the frame for saved a4
                         if frame_reg == "a4":
                             localsize += 4  # Extra space for saved a4
@@ -5099,6 +5261,9 @@ class CodeGen:
                         shim.is_interrupt = True
                         params, locals_info, localsize, saved_reg_params = self._analyze_proc(shim)
                         self._begin_inline_sites(it.name)
+                        self._record_proc_debug(
+                            shim, params, locals_info, saved_reg_params, frame_reg,
+                        )
                         self.emit(indent + "movem.l d0-d7/a0-a6,-(sp)")
                         link_param = "#0" if localsize == 0 else f"#-{localsize}"
                         self.emit(indent + f"link a6,{link_param}")

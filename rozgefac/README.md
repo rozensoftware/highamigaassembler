@@ -1,0 +1,101 @@
+# RozGEfAC
+
+**Rozen's Game Environment for Amiga Computers** — a plugin-hosted desktop IDE for [HAS](../README.md) (High Amiga Assembler). Linux is the development platform; the same PySide6 codebase is intended to run on Windows later.
+
+## Features (through step 4)
+
+- Themed dock host + plugins (Welcome, Project, Properties, HAS editor, Build Log, CPU Debug)
+- Asset preview: PNG/JPEG/GIF/BMP/IFF; audio: WAV/MP3/8SVX (MOD stub)
+- **HAS toolchain** preferences (source tree vs wheel + lib root)
+- **New Project** wizard → `Makefile` + `rozgefac.mk` + `rozgefac_assets.has` + `assets/` + stub `.has`
+- **Add / remove assets** → `#import` in managed `rozgefac_assets.has` (no Makefile media rules)
+- **Import options UI** — kind-specific controls in Add Asset and the **Properties** dock (Play / Stop / Apply)
+- **Build Project** via `make`; Compile Current HAS as fallback
+- **CPU Debug (Musashi)** — Run → Run in Musashi… (Ctrl+F5): HAS line gutter breakpoints (red bullet), Step Over (F10) / Step Instruction (Shift+F10), continue, regs / **Variables** (locals+globals) / memory / disasm on a virtual 68000/68020 (no Amiga chipset; uses `hasc --debug` hasmap format 2)
+- **Run in FS-UAE** (Linux) — Run → Run in FS-UAE (Ctrl+Shift+F5): `make` → bootable ADF → kill-and-relaunch IDE-owned FS-UAE; Stop Emulator kills that process
+- Save / Save As / New HAS File
+
+Not yet: scene/WYSIWYG canvas, WinUAE / Windows packaging, UAE source debugger.
+
+## Install (Linux)
+
+```bash
+.venv/bin/pip install -e '.[ide]'
+.venv/bin/python3 -m rozgefac
+.venv/bin/python3 -m rozgefac /path/to/project-dir
+```
+
+## Preferences
+
+**Edit → Preferences…**
+
+- **General** — Build Log line wrap (off by default → horizontal scroll; toggle also on the Build Log toolbar)
+- **Musashi** — runner path (empty → `<has_root>/build/has-musashi-runner`), CPU (`68000`/`68020`), cycle budget
+- **Emulator** — FS-UAE path (empty → `PATH`), Kickstart ROM (required), Amiga model (default A600), optional extra CLI args
+- **HAS Toolchain** — compiler mode and paths:
+
+| Mode | Compiler | Libs / tools |
+|------|----------|----------------|
+| Source tree | `PYTHONPATH=<HAS_ROOT>` + `python -m hasc.cli` | `<HAS_ROOT>/lib`, `<HAS_ROOT>/tools` |
+| Wheel | `hasc` from the selected Python env | HAS root (or overrides) must still provide `lib/` on disk |
+
+## Makefile + assets policy
+
+- User **`Makefile`**: yours to edit; template `include`s `rozgefac.mk` and depends on `rozgefac_assets.has` + `assets/*`.
+- **`rozgefac.mk`**: IDE-owned toolchain/libs fragment.
+- **`rozgefac_assets.has`**: IDE-owned `#import` list. Main source must `#include "rozgefac_assets.has";`.
+- **Add Asset…**: copy into `assets/` if needed, then `#import` (already under `assets/` → link only). Kind-specific options form; atlas lists TexturePacker frame names to multi-select (`sprites=`).
+- **Remove Asset…**: **Unlink only** (drop `#import`) or **Unlink and delete file**.
+- **Properties** dock: preview, Play / Stop / Apply for ★-linked import options.
+
+Linked files show a ★ in the **Project** tree.
+
+## New Project
+
+```text
+mygame/
+  mygame.rozproj
+  Makefile
+  rozgefac.mk
+  rozgefac_assets.has
+  assets/
+  main.has          # includes rozgefac_assets.has
+```
+
+## Layout
+
+```text
+rozgefac/
+  core/
+  ui/             # toolchain, new-project, add/remove asset dialogs
+  services/       # assets, audio, has_build, toolchain, rozgefac_mk, asset_registry, musashi_debug
+  plugins/
+  themes/
+  templates/
+```
+
+## CPU Debug (Musashi sandbox)
+
+Linux-only host CPU emulator (pinned Musashi). Build the runner once:
+
+```bash
+./scripts/build_musashi_runner.sh
+```
+
+In the IDE: open a `.has` file → click the gutter for red-bullet breakpoints →
+**Run → Run in Musashi…**. The **CPU Debug** dock drives HAS Step Over (F10),
+instruction step (Shift+F10), continue, registers, **Variables**, memory, and disassembly.
+Sandbox builds use `hasc --debug` (format-2 `.hasmap.json` with line labels + frame maps).
+Variables refresh on each stop (frame/stack/reg locals and labeled globals via `mem_read`).
+This validates codegen/ABI on a virtual CPU; it does **not** emulate copper/blitter/Paula.
+
+## Run in FS-UAE (Linux)
+
+1. Edit → Preferences → **Emulator**: set Kickstart ROM (and FS-UAE if not on `PATH`).
+2. Open a project (or a `.has` tab) → **Run → Run in FS-UAE** (Ctrl+Shift+F5).
+3. Project path: `make all` → `create_bootable_adf` → `build/<stem>.adf` → launch.
+4. Re-run **kills** the previous IDE-owned FS-UAE process and starts a new one (no floppy hot-swap).
+5. **Run → Stop Emulator** terminates that process only.
+
+WinUAE / Windows is deferred; Musashi remains the HAS line debugger.
+

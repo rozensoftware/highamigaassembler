@@ -29,10 +29,13 @@ selected behavior such as:
 - `scripts/setup_musashi.sh` - clones and checks out pinned Musashi source.
 - `scripts/build_musashi_runner.sh` - builds the local Musashi runner.
 - `scripts/test_runtime_musashi.sh` - executes selected runtime `.has` tests.
-- `tools/musashi_runner/has_musashi_runner.c` - minimal host + MMIO protocol.
+- `tools/musashi_runner/has_musashi_runner.c` - batch MMIO host + `--debug` JSON-lines daemon.
+- `scripts/emit_musashi_symbols.py` - listing → `.symbols.json` for label breakpoints.
+- `scripts/build_musashi_sandbox.sh` - one-shot `.has` → `.bin` + symbols for the sandbox.
 - `tests/runtime_musashi_manifest.txt` - selected runtime suite manifest.
 - `examples/runtime_musashi/*.has` - initial runtime smoke tests.
 - `tests/test_runtime_musashi.py` - optional pytest wrapper (Linux-gated).
+- RozGEfAC: `rozgefac/services/musashi_debug.py` + `plugins/builtin_cpu_debug/`.
 
 ## MMIO PASS/FAIL Protocol
 
@@ -88,6 +91,15 @@ Recommended update process:
 3. Run runtime suite.
 4. Run existing compiler/unit/interops tests.
 5. Document behavior deltas in changelog if any.
+
+## Debug protocol (additive)
+
+`has-musashi-runner <bin> --debug [--symbols map.json]` speaks JSON lines on
+stdin/stdout. Batch PASS/FAIL mode (no `--debug`) remains the CI path.
+
+Instruction hooks are enabled at build time (`-DM68K_INSTRUCTION_HOOK=1`) so
+breakpoints and single-step work. This is still a **CPU sandbox** (no Amiga
+chipset); full-machine play stays a separate FS-UAE/future Run target.
 
 ## Windows Note
 

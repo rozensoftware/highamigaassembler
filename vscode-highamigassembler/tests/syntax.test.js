@@ -30,3 +30,18 @@ test('function and interrupt declaration names retain their scope', () => {
         assert.equal(pattern.captures[2].name, 'entity.name.function.highamigassembler');
     }
 });
+
+test('asset import kinds are scoped and colored', () => {
+    const pattern = grammar.repository['import-directive'].patterns[0];
+    const regex = new RegExp(pattern.begin);
+    for (const kind of ['sound', 'music', 'sprite', 'tilemap', 'palette', 'font', 'atlas']) {
+        const match = regex.exec(`#import ${kind} "asset" as item;`);
+        assert.ok(match, kind);
+        assert.equal(match[2], kind);
+        assert.equal(pattern.beginCaptures['2'].name, 'support.type.import-kind.highamigassembler');
+    }
+    assert.ok(theme.tokenColors.some(rule =>
+        rule.scope.includes('support.type.import-kind.highamigassembler') &&
+        rule.settings.foreground
+    ));
+});

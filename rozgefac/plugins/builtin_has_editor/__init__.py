@@ -1,0 +1,1 @@
+"""HAS text editor plugin."""

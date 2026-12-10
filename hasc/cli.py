@@ -1,9 +1,11 @@
 import argparse
+import json
 import sys
 import subprocess
 from datetime import datetime
 from collections import Counter
 import os
+from pathlib import Path
 from . import __version__, parser, codegen, validator
 from . import ast
 from . import reachability
@@ -150,6 +152,14 @@ def main(argv=None):
         help="Emit HAS source-line and loop-end comments in generated assembly (debug aid, no effect on generated instructions)",
     )
     ap.add_argument(
+        "--debug",
+        action="store_true",
+        help=(
+            "Emit source-line debug labels (__has_Ln) and write a sidecar .hasmap.json "
+            "next to -o for IDE line breakpoints / Step Over (implies --annotate comments)"
+        ),
+    )
+    ap.add_argument(
         "--asm-stats",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -282,6 +292,7 @@ def main(argv=None):
         node_lines=getattr(mod, "node_lines", None),
         source_lines=src.splitlines(),
         annotate=args.annotate,
+        debug=args.debug,
     )
     cg.output_path = args.output
     try:
@@ -303,6 +314,25 @@ def main(argv=None):
         f.write(asm_output)
 
     print(f"Wrote assembly to {args.output}")
+
+    if args.debug:
+        out_path = Path(args.output)
+        hasmap_path = out_path.with_name(out_path.stem + ".hasmap.json")
+        source_name = (
+            os.path.basename(args.input)
+            if not args.generate
+            else out_path.stem + ".has"
+        )
+        payload = cg.build_hasmap(source_name)
+        hasmap_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        n_vars = len(payload.get("globals") or []) + sum(
+            len(p.get("locals") or []) + len(p.get("params") or [])
+            for p in (payload.get("procs") or [])
+        )
+        print(
+            f"Wrote HAS debug map to {hasmap_path} "
+            f"({len(payload['entries'])} lines, {n_vars} vars, format {payload.get('format', 1)})"
+        )
 
     if args.exe or args.adf:
         try:

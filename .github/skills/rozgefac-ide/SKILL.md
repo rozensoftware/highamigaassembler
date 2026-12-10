@@ -1,0 +1,75 @@
+---
+name: rozgefac-ide
+description: >-
+  RozGEfAC IDE shell under rozgefac/ (PySide6 plugin host for HAS). Use when
+  editing RozGEfAC core, plugins, themes, asset/audio preview, HostAPI,
+  toolchain, New Project wizard, rozgefac.mk, rozgefac_assets.has, asset
+  add/remove, or running python -m rozgefac. Use when the user runs /rozgefac-ide.
+---
+
+# RozGEfAC IDE
+
+## Boundaries
+
+- **IDE** = Qt host in `rozgefac/`.
+- **HAS** = `hasc/`, `lib/`, `tools/`.
+- **Engine** (future) = do not bake into Qt core.
+- Keep `guicreator/` standalone until rehosted as a plugin.
+
+## Stack
+
+- `pip install -e '.[ide]'` then `.venv/bin/python3 -m rozgefac`
+- Details: [rozgefac/README.md](../../../rozgefac/README.md)
+
+## Toolchain + build
+
+- Never rewrite user `Makefile`. Regenerate only `rozgefac.mk`.
+- Primary build: `make` via `HasBuildService`.
+- IDE UI prefs: `services/ide_settings.py` (`build_log/word_wrap`; default off = horizontal scroll). Edit → Preferences → General; Build Log toolbar checkbox.
+
+## Assets (build wiring)
+
+- Managed file: `rozgefac_assets.has` (`services/asset_registry.py`).
+- Files live under `assets/`; `#import` lines only — no Makefile media rules.
+- Add/Remove: `ui/add_asset_dialog.py`, `ui/remove_asset_dialog.py`; Project dock + Edit menu. Single Add copies into `assets/` if needed then `#import`.
+- Kind options UI: `ui/import_options_form.py` (Add dialog + Properties dock Apply). Atlas: checklist of XML frame names (`sprites=`) via `services/atlas_xml.py`; Add Asset copies companion PNG (`imagePath`) with the XML.
+- Docks: `project` (tree Add/Remove), `properties` (preview + Play/Stop/Apply); selection via `services/selection.py`.
+- Delete modes: unlink only, or unlink + delete from disk.
+- Main `.has` must `#include "rozgefac_assets.has";` (wizard template does).
+
+## Extension rules
+
+1. New UI → plugins under `rozgefac/plugins/`.
+2. HostAPI `register_panel` / `register_editor` / `register_action`.
+3. Decode via `services/assets.py` / `audio.py`; registry via `asset_registry.py`.
+4. Themes: `themes/<name>/` tokens + QSS.
+5. Build only through `HasBuildService`.
+
+## CPU Debug (Musashi)
+
+- Service: `services/musashi_debug.py` (`DebugSessionService`, id `debug`) — builds flat `.bin`+symbols+hasmap (`hasc --debug`), spawns `has-musashi-runner --debug`; `plan_variables` / `refresh_variables` decode locals/globals on stop.
+- Plugin: `plugins/builtin_cpu_debug/` — **CPU Debug** dock (Registers / **Variables** / Memory / Disasm / Breakpoints) + **Run** menu (Ctrl+F5 / F5 / F10 Step Over / Shift+F10 insn).
+- HAS editor gutter: red-bullet line breakpoints; syncs to session via `line_to_pc` from `.hasmap.json` + `.symbols.json`.
+- Prefs: Edit → Preferences → Musashi (runner path, CPU, cycle budget).
+- Toolchain: `scripts/build_musashi_runner.sh`, `scripts/build_musashi_sandbox.sh`, `scripts/emit_musashi_symbols.py`; compiler `hasc --debug` → `__has_Ln` + format-2 `.hasmap.json` (`entries` + `globals` + `procs` frame map).
+- Variables v1: read-only scalars/pointers; structs/arrays as hex; no watches/writes.
+- Sandbox only (no chipset). See `docs/MUSASHI_USER_GUIDE.md`.
+
+## FS-UAE (Linux launcher)
+
+- Service: `services/emulator_launch.py` (`EmulatorLaunchService`, id `emulator`).
+- Prefs → Emulator: `fs_uae`, Kickstart (required), model (default A600), extra args.
+- Plugin: `builtin_emulator` — Run → Run in FS-UAE (Ctrl+Shift+F5) / Stop Emulator.
+- Flow: project `make all` → `create_bootable_adf` → kill prior IDE FS-UAE → launch; no project → `hasc --adf` on current `.has`.
+- Re-run = kill-and-relaunch (no floppy hot-swap). WinUAE deferred.
+
+## Builtin plugins
+
+| Id | Role |
+|----|------|
+| `builtin_welcome` | Welcome dock |
+| `builtin_asset_browser` | Project tree + Properties docks (add/remove, Play/Stop/Apply) |
+| `builtin_has_editor` | `.has` editor + compile-current |
+| `builtin_build_log` | Make/hasc output |
+| `builtin_cpu_debug` | Musashi CPU Debug dock + Run menu |
+| `builtin_emulator` | FS-UAE Run / Stop |

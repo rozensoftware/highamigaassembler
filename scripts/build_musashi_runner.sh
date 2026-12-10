@@ -37,8 +37,9 @@ fi
 
 mkdir -p "$(dirname "$OUT_BIN")"
 
-echo "Building HAS Musashi runner"
+echo "Building HAS Musashi runner (instruction hook enabled for --debug)"
 "$CC_BIN" -O2 -Wall -Wextra -pedantic \
+    -DM68K_INSTRUCTION_HOOK=1 \
     -I"$MUSASHI_SRC_DIR" \
     "$RUNNER_SRC" \
     "$MUSASHI_SRC_DIR/m68kcpu.c" \
