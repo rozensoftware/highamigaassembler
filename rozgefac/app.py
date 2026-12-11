@@ -22,8 +22,8 @@ from rozgefac.core.theme import ThemeEngine
 from rozgefac.services.assets import AssetPreviewService
 from rozgefac.services.audio import AudioPlaybackService
 from rozgefac.services.has_build import HasBuildService
-from rozgefac.services.ide_settings import IdeSettingsService
 from rozgefac.services.emulator_launch import EmulatorLaunchService
+from rozgefac.services.ide_settings import IdeSettingsService, remember_recent_project
 from rozgefac.services.musashi_debug import DebugSessionService
 from rozgefac.services.selection import SelectionService
 from rozgefac.services.toolchain import load_app_toolchain
@@ -65,12 +65,16 @@ class AppCore:
         audio.status_changed.connect(self.window.set_status)
         build.build_finished.connect(self._on_build_finished)
         emulator.output.connect(build.build_output.emit)
-        emulator.started.connect(lambda cmd: self.window.set_status(f"FS-UAE: {cmd}") if self.window else None)
+        emulator.started.connect(
+            lambda cmd: self.window.set_status(f"Emulator: {cmd}") if self.window else None
+        )
         emulator.finished.connect(
-            lambda code: self.window.set_status(f"FS-UAE stopped (exit {code})") if self.window else None
+            lambda code: self.window.set_status(f"Emulator stopped (exit {code})")
+            if self.window
+            else None
         )
         emulator.error.connect(
-            lambda msg: self.window.set_status(f"FS-UAE error: {msg}") if self.window else None
+            lambda msg: self.window.set_status(f"Emulator error: {msg}") if self.window else None
         )
 
         self.host = HostAPI(
@@ -111,9 +115,31 @@ class AppCore:
         cfg = self.project.toolchain()
         if self.services.has("build"):
             self.services.get("build").set_toolchain(cfg)
+        if self.project.root is not None:
+            remember_recent_project(self.project.root)
         if self.window:
             self.window.setWindowTitle(f"RozGEfAC — {self.project.name}")
             self.window.set_status(f"Opened project {directory}")
+            self.window.rebuild_recent_projects_menu()
+            from PySide6.QtWidgets import QDockWidget
+
+            dock = self.window.findChild(QDockWidget, "project")
+            if dock is not None and hasattr(dock.widget(), "refresh"):
+                dock.widget().refresh()
+            if self.services.has("selection"):
+                self.services.get("selection").notify_project_changed()
+
+    def open_project_file(self, rozproj: Path) -> None:
+        self.project.open_file(rozproj)
+        cfg = self.project.toolchain()
+        if self.services.has("build"):
+            self.services.get("build").set_toolchain(cfg)
+        if self.project.root is not None:
+            remember_recent_project(self.project.root)
+        if self.window:
+            self.window.setWindowTitle(f"RozGEfAC — {self.project.name}")
+            self.window.set_status(f"Opened project {self.project.root}")
+            self.window.rebuild_recent_projects_menu()
             from PySide6.QtWidgets import QDockWidget
 
             dock = self.window.findChild(QDockWidget, "project")
@@ -151,10 +177,7 @@ def run_app(
             if path.is_dir():
                 core.open_project_dir(path)
             elif path.suffix.lower() == ".rozproj":
-                core.project.open_file(path)
-                core.services.get("build").set_toolchain(core.project.toolchain())
-                if core.window:
-                    core.window.setWindowTitle(f"RozGEfAC — {core.project.name}")
+                core.open_project_file(path)
             else:
                 core.open_document(str(path))
         except Exception as exc:  # noqa: BLE001

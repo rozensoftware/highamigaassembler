@@ -283,6 +283,27 @@ code test:
         asm = proc_body(compile_src(src), "for_unused")
         assert "dbra" in asm
         assert "cmp" not in asm  # No per-iteration bound comparison remains
+        # Post-loop induction still written (end+step) for later reads.
+        assert "materialize post-loop" in asm
+        assert re.search(r"move\.[wl]\s+#10,", asm)
+
+    def test_unused_var_post_loop_read_gets_final_i(self):
+        """qwert=i after unused-body for must see end+step, not an uninit frame slot."""
+        src = """
+code test:
+    proc for_after(dummy: int) -> int {
+        var i: int = 0;
+        var out: int = 0;
+        for i = 0 to 10 {
+            out = out + 1;
+        }
+        out = i;
+        return out;
+    }
+"""
+        asm = proc_body(compile_src(src), "for_after")
+        assert "dbra" in asm
+        assert "materialize post-loop i=11" in asm
 
     def test_used_var_uses_dbra_with_induction(self):
         """Live reads of i keep dbra: d7 counts, induction Dn holds i."""

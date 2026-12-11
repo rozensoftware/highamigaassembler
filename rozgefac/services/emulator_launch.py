@@ -1,4 +1,4 @@
-"""Linux FS-UAE launcher: build bootable ADF and kill-and-relaunch emulator."""
+"""Linux FS-UAE / WinUAE launcher: build bootable ADF and kill-and-relaunch."""
 
 from __future__ import annotations
 
@@ -12,18 +12,77 @@ from typing import Optional
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Signal
 
-from .ide_settings import IdeSettings
+from .ide_settings import IdeSettings, normalize_emulator_backend
 from .toolchain import ToolchainConfig, load_app_toolchain
 
 log = logging.getLogger(__name__)
+
+# WinUAE chipmem_size is in 512 KiB units.
+_WINUAE_MODEL_PRESETS: dict[str, dict[str, object]] = {
+    "A500": {
+        "chipmem_size": 1,
+        "chipset": "ocs",
+        "chipset_compatible": "A500",
+        "cpu_model": 68000,
+        "cpu_type": "68000",
+        "cpu_compatible": True,
+        "cpu_24bit_addressing": True,
+    },
+    "A600": {
+        "chipmem_size": 2,
+        "chipset": "ecs",
+        "chipset_compatible": "A600",
+        "cpu_model": 68000,
+        "cpu_type": "68000",
+        "cpu_compatible": True,
+        "cpu_24bit_addressing": True,
+    },
+    "A1200": {
+        "chipmem_size": 4,
+        "chipset": "aga",
+        "chipset_compatible": "A1200",
+        "cpu_model": 68020,
+        "cpu_type": "68ec020",
+        "cpu_compatible": True,
+        "cpu_24bit_addressing": True,
+    },
+    "A4000": {
+        "chipmem_size": 4,
+        "chipset": "aga",
+        "chipset_compatible": "A4000",
+        "cpu_model": 68040,
+        "cpu_type": "68040",
+        "cpu_compatible": True,
+        "cpu_24bit_addressing": False,
+    },
+}
 
 
 class EmulatorLaunchError(RuntimeError):
     """User-facing emulator / ADF failure."""
 
 
-def resolve_fs_uae(ide: IdeSettings) -> Path:
-    raw = (ide.emulator_fs_uae or "").strip()
+def emulator_display_name(backend: str) -> str:
+    return "WinUAE" if normalize_emulator_backend(backend) == "winuae" else "FS-UAE"
+
+
+def emulator_default_binary_name(backend: str) -> str:
+    return "winuae" if normalize_emulator_backend(backend) == "winuae" else "fs-uae"
+
+
+def discover_emulator_binary_on_path(backend: str) -> str:
+    """Absolute path from PATH for the backend's default binary name, or empty."""
+    which = shutil.which(emulator_default_binary_name(backend))
+    return which or ""
+
+
+def _resolve_named_binary(
+    *,
+    configured: str,
+    default_names: tuple[str, ...],
+    label: str,
+) -> Path:
+    raw = (configured or "").strip()
     if raw:
         path = Path(raw).expanduser()
         if path.is_file() and os.access(path, os.X_OK):
@@ -31,13 +90,38 @@ def resolve_fs_uae(ide: IdeSettings) -> Path:
         which = shutil.which(raw)
         if which:
             return Path(which)
-        raise EmulatorLaunchError(f"FS-UAE not found or not executable: {raw}")
-    which = shutil.which("fs-uae")
-    if which:
-        return Path(which)
+        raise EmulatorLaunchError(f"{label} not found or not executable: {raw}")
+    for name in default_names:
+        which = shutil.which(name)
+        if which:
+            return Path(which)
+    joined = " / ".join(default_names)
     raise EmulatorLaunchError(
-        "FS-UAE not found on PATH. Set Edit → Preferences → Emulator → FS-UAE."
+        f"{label} not found on PATH ({joined}). "
+        f"Set Edit → Preferences → Emulator → {label}."
     )
+
+
+def resolve_fs_uae(ide: IdeSettings) -> Path:
+    return _resolve_named_binary(
+        configured=ide.emulator_fs_uae,
+        default_names=("fs-uae",),
+        label="FS-UAE",
+    )
+
+
+def resolve_winuae(ide: IdeSettings) -> Path:
+    return _resolve_named_binary(
+        configured=ide.emulator_winuae,
+        default_names=("winuae",),
+        label="WinUAE",
+    )
+
+
+def resolve_emulator_binary(ide: IdeSettings) -> Path:
+    if normalize_emulator_backend(ide.emulator_backend) == "winuae":
+        return resolve_winuae(ide)
+    return resolve_fs_uae(ide)
 
 
 def validate_kickstart(ide: IdeSettings) -> Path:
@@ -59,6 +143,7 @@ def build_fs_uae_argv(
     adf: Path,
     model: str = "A600",
     extra_args: str = "",
+    keyboard_joystick: bool = True,
 ) -> list[str]:
     args = [
         str(fs_uae),
@@ -67,10 +152,126 @@ def build_fs_uae_argv(
         f"--floppy_drive_0={adf}",
         "--fullscreen=0",
     ]
+    if keyboard_joystick:
+        # Cursors + Right Ctrl / Right Alt as fire on Amiga joystick port 1.
+        args.append("--joystick_port_0=mouse")
+        args.append("--joystick_port_1=keyboard")
     extra = (extra_args or "").strip()
     if extra:
         args.extend(shlex.split(extra))
     return args
+
+
+def winuae_config_path_for_adf(adf: Path) -> Path:
+    adf = Path(adf)
+    return adf.with_name(f"{adf.stem}.rozgefac.uae")
+
+
+def build_winuae_config_text(
+    *,
+    kickstart: Path,
+    adf: Path,
+    model: str = "A600",
+    keyboard_joystick: bool = True,
+) -> str:
+    key = (model or "A600").strip().upper() or "A600"
+    preset = _WINUAE_MODEL_PRESETS.get(key, _WINUAE_MODEL_PRESETS["A600"])
+    lines = [
+        "; Generated by RozGEfAC — do not edit by hand (overwritten on each Run).",
+        "use_gui=no",
+        f"kickstart_rom_file={Path(kickstart).resolve()}",
+        f"floppy0={Path(adf).resolve()}",
+        "floppy0type=0",
+        "nr_floppies=1",
+        f"chipmem_size={int(preset['chipmem_size'])}",  # type: ignore[arg-type]
+        f"chipset={preset['chipset']}",
+        f"chipset_compatible={preset['chipset_compatible']}",
+        f"cpu_model={int(preset['cpu_model'])}",  # type: ignore[arg-type]
+        f"cpu_type={preset['cpu_type']}",
+        f"cpu_compatible={'true' if preset['cpu_compatible'] else 'false'}",
+        f"cpu_24bit_addressing={'true' if preset['cpu_24bit_addressing'] else 'false'}",
+    ]
+    if keyboard_joystick:
+        # kbd2 = cursor keys; Right Ctrl / Right Alt = fire (not kbd1 numpad).
+        lines.extend(
+            [
+                "joyport0=mouse",
+                "joyport1=kbd2",
+            ]
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def write_winuae_config(
+    path: Path,
+    *,
+    kickstart: Path,
+    adf: Path,
+    model: str = "A600",
+    keyboard_joystick: bool = True,
+) -> Path:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        build_winuae_config_text(
+            kickstart=kickstart,
+            adf=adf,
+            model=model,
+            keyboard_joystick=keyboard_joystick,
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def build_winuae_argv(
+    *,
+    winuae: Path,
+    kickstart: Path,
+    adf: Path,
+    model: str = "A600",
+    extra_args: str = "",
+    keyboard_joystick: bool = True,
+    config_path: Path | None = None,
+) -> list[str]:
+    cfg = write_winuae_config(
+        Path(config_path) if config_path else winuae_config_path_for_adf(adf),
+        kickstart=kickstart,
+        adf=adf,
+        model=model,
+        keyboard_joystick=keyboard_joystick,
+    )
+    args = [str(winuae), "-f", str(cfg.resolve())]
+    extra = (extra_args or "").strip()
+    if extra:
+        args.extend(shlex.split(extra))
+    return args
+
+
+def build_emulator_argv(ide: IdeSettings, adf: Path) -> list[str]:
+    kick = validate_kickstart(ide)
+    model = ide.emulator_amiga_model or "A600"
+    extra = ide.emulator_extra_args or ""
+    kbd_joy = bool(ide.emulator_keyboard_joystick)
+    backend = normalize_emulator_backend(ide.emulator_backend)
+    if backend == "winuae":
+        return build_winuae_argv(
+            winuae=resolve_winuae(ide),
+            kickstart=kick,
+            adf=adf,
+            model=model,
+            extra_args=extra,
+            keyboard_joystick=kbd_joy,
+        )
+    return build_fs_uae_argv(
+        fs_uae=resolve_fs_uae(ide),
+        kickstart=kick,
+        adf=adf,
+        model=model,
+        extra_args=extra,
+        keyboard_joystick=kbd_joy,
+    )
 
 
 def _exe_score(root: Path, main_has: str) -> int:
@@ -220,7 +421,7 @@ def build_adf_from_has(
 
 
 class EmulatorLaunchService(QObject):
-    """Own one FS-UAE QProcess; kill-and-relaunch on each Run."""
+    """Own one emulator QProcess (FS-UAE or WinUAE); kill-and-relaunch on each Run."""
 
     started = Signal(str)  # cmdline
     finished = Signal(int)
@@ -231,6 +432,7 @@ class EmulatorLaunchService(QObject):
         super().__init__(parent)
         self._process: QProcess | None = None
         self._last_adf: Path | None = None
+        self._backend_label: str = "Emulator"
 
     @property
     def is_running(self) -> bool:
@@ -251,22 +453,16 @@ class EmulatorLaunchService(QObject):
                 proc.kill()
                 proc.waitForFinished(2000)
         proc.deleteLater()
-        self.output.emit("FS-UAE stopped\n")
+        self.output.emit(f"{self._backend_label} stopped\n")
 
     def run_adf(self, adf: Path, ide: IdeSettings) -> list[str]:
-        """Kill any prior session and launch FS-UAE with ``adf``. Returns argv."""
+        """Kill any prior session and launch the selected emulator with ``adf``. Returns argv."""
         adf = Path(adf).resolve()
         if not adf.is_file():
             raise EmulatorLaunchError(f"ADF not found: {adf}")
-        fs_uae = resolve_fs_uae(ide)
-        kick = validate_kickstart(ide)
-        argv = build_fs_uae_argv(
-            fs_uae=fs_uae,
-            kickstart=kick,
-            adf=adf,
-            model=ide.emulator_amiga_model or "A600",
-            extra_args=ide.emulator_extra_args or "",
-        )
+        label = emulator_display_name(ide.emulator_backend)
+        self._backend_label = label
+        argv = build_emulator_argv(ide, adf)
         self.stop()
         proc = QProcess(self)
         proc.setProgram(argv[0])
@@ -280,13 +476,13 @@ class EmulatorLaunchService(QObject):
         self._process = proc
         self._last_adf = adf
         cmdline = " ".join(shlex.quote(a) for a in argv)
-        log.info("Starting FS-UAE: %s", cmdline)
+        log.info("Starting %s: %s", label, cmdline)
         self.output.emit(f"$ {cmdline}\n")
         self.started.emit(cmdline)
         proc.start()
         if not proc.waitForStarted(8000):
             self._process = None
-            raise EmulatorLaunchError(f"Failed to start FS-UAE: {argv[0]}")
+            raise EmulatorLaunchError(f"Failed to start {label}: {argv[0]}")
         return argv
 
     def prepare_project_adf(
@@ -387,7 +583,7 @@ class EmulatorLaunchService(QObject):
     def _on_finished(self, code: int, _status) -> None:  # noqa: ANN001
         self._process = None
         self.finished.emit(int(code))
-        self.output.emit(f"FS-UAE exited ({code})\n")
+        self.output.emit(f"{self._backend_label} exited ({code})\n")
 
     def _on_proc_error(self, _err: QProcess.ProcessError) -> None:
         if self._process is not None:

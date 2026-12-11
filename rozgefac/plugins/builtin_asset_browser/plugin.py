@@ -69,7 +69,7 @@ class AssetBrowserPlugin(Plugin):
                 id="project.refresh",
                 text="Refresh Project",
                 callback=_refresh,
-                menu="View",
+                menu="Edit",
             )
         )
         host.register_action(

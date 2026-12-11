@@ -4164,9 +4164,27 @@ class CodeGen:
             end_label = self._next_label("endfor")
             cont_label = self._next_label("forcont")
 
+            # Find loop variable in locals (needed for all for-loop paths).
+            local_info = next((l for l in locals_info if l[0] == stmt.var), None)
+            if not local_info:
+                self._fail(f"Loop variable '{stmt.var}' not found in local variables (should have been caught by validator)")
+
+            name, vtype, offset = local_info
+            size = ast.type_size(vtype) if vtype else 4
+            suffix = ast.size_suffix(size)
+            frame_ea = f"{-offset}({frame_reg})"
+
             # Fast path A: unused induction var + const bounds -> pure dbra on d7.
+            # Still materialize the post-loop induction value into the frame so
+            # later reads (qwert=i after the loop) see end+step, matching the
+            # live-induction / general paths.
             dbra_count = self._for_loop_dbra_count(stmt)
             if dbra_count is not None:
+                _sc, start_val = self._fold_constant(self._normalize_expr(stmt.start))
+                _ec, end_val = self._fold_constant(self._normalize_expr(stmt.end))
+                _tc, step_val = self._fold_constant(self._normalize_expr(stmt.step))
+                final_i = end_val + step_val
+
                 self.loop_stack.append((cont_label, end_label))
 
                 nested = self._dbra_loop_enter(indent)
@@ -4180,22 +4198,16 @@ class CodeGen:
                 self.emit(f"{cont_label}:")
                 self.emit(indent + f"dbra d7,{start_label}")
                 self.emit(f"{end_label}:")
+                self.emit(
+                    indent
+                    + f"move{suffix} #{final_i},{frame_ea}  ; materialize post-loop {stmt.var}={final_i}"
+                )
                 if self.annotate:
                     self.emit(indent + "; end for")
                 self._dbra_loop_exit(indent, nested)
 
                 self.loop_stack.pop()
                 return
-
-            # Find loop variable in locals (needed for live-dbra and general paths)
-            local_info = next((l for l in locals_info if l[0] == stmt.var), None)
-            if not local_info:
-                self._fail(f"Loop variable '{stmt.var}' not found in local variables (should have been caught by validator)")
-
-            name, vtype, offset = local_info
-            size = ast.type_size(vtype) if vtype else 4
-            suffix = ast.size_suffix(size)
-            frame_ea = f"{-offset}({frame_reg})"
 
             # Fast path B: live induction in Dn + const bounds -> dbra on d7, step in Dn.
             live_count = self._for_loop_iteration_count(stmt)

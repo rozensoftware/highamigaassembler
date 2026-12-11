@@ -49,3 +49,45 @@ def test_build_map_relocates_and_adds_start():
     assert names["_start"] == 0x10000
     assert names["run_test"] == 0x10006
     assert names["else2"] == 0x10042
+
+
+SAMPLE_LISTING_ABS = """\
+Symbols by value:
+00010006 run_test
+00010042 else2
+"""
+
+
+def test_build_map_keeps_absolute_org_listing():
+    """When flat asm used org $LOAD, listing addrs are already runtime PCs."""
+    mod = _load_emit()
+    payload = mod.build_map(
+        listing=SAMPLE_LISTING_ABS,
+        load=0x10000,
+        entry=0x10000,
+        cpu="68000",
+    )
+    names = {s["name"]: s["addr"] for s in payload["symbols"]}
+    assert names["run_test"] == 0x10006
+    assert names["else2"] == 0x10042
+
+
+def test_flatten_inserts_org():
+    flat_script = ROOT / "scripts" / "flatten_asm_for_musashi.py"
+    spec = importlib.util.spec_from_file_location("flatten_asm_for_musashi", flat_script)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    src = (
+        "    SECTION main,code\n"
+        "main:\n"
+        "    rts\n"
+        "    SECTION data,data\n"
+        "x:\n"
+        "    dc.l 1\n"
+    )
+    out = mod.flatten(src, org=0x10000)
+    assert "org $10000" in out
+    assert "SECTION main,code" in out
+    assert "dc.l 1" in out
+

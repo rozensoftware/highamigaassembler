@@ -1,4 +1,4 @@
-"""Unit tests for FS-UAE argv / settings helpers (no real emulator required)."""
+"""Unit tests for FS-UAE / WinUAE argv / settings helpers (no real emulator required)."""
 
 from __future__ import annotations
 
@@ -8,10 +8,14 @@ import pytest
 
 from rozgefac.services.emulator_launch import (
     EmulatorLaunchError,
+    build_emulator_argv,
     build_fs_uae_argv,
+    build_winuae_argv,
+    build_winuae_config_text,
     validate_kickstart,
+    winuae_config_path_for_adf,
 )
-from rozgefac.services.ide_settings import IdeSettings
+from rozgefac.services.ide_settings import IdeSettings, normalize_emulator_backend
 
 
 def test_build_fs_uae_argv_includes_model_kickstart_adf(tmp_path: Path):
@@ -28,14 +32,137 @@ def test_build_fs_uae_argv_includes_model_kickstart_adf(tmp_path: Path):
         adf=adf,
         model="A600",
         extra_args="--foo=1 --bar",
+        keyboard_joystick=True,
     )
     assert argv[0] == str(fs)
     assert "--amiga_model=A600" in argv
     assert f"--kickstart_file={kick}" in argv
     assert f"--floppy_drive_0={adf}" in argv
     assert "--fullscreen=0" in argv
+    assert "--joystick_port_0=mouse" in argv
+    assert "--joystick_port_1=keyboard" in argv
     assert "--foo=1" in argv
     assert "--bar" in argv
+
+    argv_off = build_fs_uae_argv(
+        fs_uae=fs,
+        kickstart=kick,
+        adf=adf,
+        keyboard_joystick=False,
+    )
+    assert "--joystick_port_1=keyboard" not in argv_off
+
+
+def test_build_winuae_argv_writes_config_and_uses_dash_f(tmp_path: Path):
+    winuae = tmp_path / "winuae"
+    winuae.write_text("#!/bin/sh\n", encoding="utf-8")
+    winuae.chmod(0o755)
+    kick = tmp_path / "kick.rom"
+    kick.write_bytes(b"\0" * 16)
+    adf = tmp_path / "game.adf"
+    adf.write_bytes(b"ADF")
+    argv = build_winuae_argv(
+        winuae=winuae,
+        kickstart=kick,
+        adf=adf,
+        model="A600",
+        extra_args="-s gfx_width=640",
+        keyboard_joystick=True,
+    )
+    cfg = winuae_config_path_for_adf(adf)
+    assert argv[0] == str(winuae)
+    assert argv[1:3] == ["-f", str(cfg.resolve())]
+    assert "-s" in argv and "gfx_width=640" in argv
+    text = cfg.read_text(encoding="utf-8")
+    assert "use_gui=no" in text
+    assert f"kickstart_rom_file={kick.resolve()}" in text
+    assert f"floppy0={adf.resolve()}" in text
+    assert "chipset_compatible=A600" in text
+    assert "cpu_model=68000" in text
+    assert "joyport0=mouse" in text
+    assert "joyport1=kbd2" in text
+
+
+def test_winuae_config_presets_by_model():
+    kick = Path("/roms/kick.rom")
+    adf = Path("/tmp/game.adf")
+    a1200 = build_winuae_config_text(kickstart=kick, adf=adf, model="A1200")
+    assert "chipset=aga" in a1200
+    assert "chipset_compatible=A1200" in a1200
+    assert "cpu_model=68020" in a1200
+    a500 = build_winuae_config_text(kickstart=kick, adf=adf, model="A500")
+    assert "chipset=ocs" in a500
+    assert "chipmem_size=1" in a500
+    no_joy = build_winuae_config_text(
+        kickstart=kick, adf=adf, model="A600", keyboard_joystick=False
+    )
+    assert "joyport1=kbd2" not in no_joy
+
+
+def test_build_emulator_argv_selects_backend(tmp_path: Path):
+    fs = tmp_path / "fs-uae"
+    fs.write_text("#!/bin/sh\n", encoding="utf-8")
+    fs.chmod(0o755)
+    winuae = tmp_path / "winuae"
+    winuae.write_text("#!/bin/sh\n", encoding="utf-8")
+    winuae.chmod(0o755)
+    kick = tmp_path / "kick.rom"
+    kick.write_bytes(b"\0" * 16)
+    adf = tmp_path / "game.adf"
+    adf.write_bytes(b"ADF")
+
+    fs_argv = build_emulator_argv(
+        IdeSettings(
+            emulator_backend="fs-uae",
+            emulator_fs_uae=str(fs),
+            emulator_kickstart=str(kick),
+            emulator_amiga_model="A600",
+        ),
+        adf,
+    )
+    assert fs_argv[0] == str(fs)
+    assert any(a.startswith("--amiga_model=") for a in fs_argv)
+
+    win_argv = build_emulator_argv(
+        IdeSettings(
+            emulator_backend="winuae",
+            emulator_winuae=str(winuae),
+            emulator_kickstart=str(kick),
+            emulator_amiga_model="A600",
+        ),
+        adf,
+    )
+    assert win_argv[0] == str(winuae)
+    assert win_argv[1] == "-f"
+
+
+def test_normalize_emulator_backend():
+    assert normalize_emulator_backend("WinUAE") == "winuae"
+    assert normalize_emulator_backend("fs_uae") == "fs-uae"
+    assert normalize_emulator_backend("") == "fs-uae"
+
+
+def test_discover_emulator_binary_on_path(monkeypatch, tmp_path: Path):
+    from rozgefac.services.emulator_launch import (
+        discover_emulator_binary_on_path,
+        emulator_default_binary_name,
+    )
+
+    assert emulator_default_binary_name("winuae") == "winuae"
+    assert emulator_default_binary_name("fs-uae") == "fs-uae"
+
+    winuae = tmp_path / "winuae"
+    winuae.write_text("#!/bin/sh\n")
+    winuae.chmod(0o755)
+
+    def _which(name: str):
+        if name == "winuae":
+            return str(winuae)
+        return None
+
+    monkeypatch.setattr("rozgefac.services.emulator_launch.shutil.which", _which)
+    assert discover_emulator_binary_on_path("winuae") == str(winuae)
+    assert discover_emulator_binary_on_path("fs-uae") == ""
 
 
 def test_validate_kickstart_required(tmp_path: Path):
@@ -51,12 +178,16 @@ def test_validate_kickstart_required(tmp_path: Path):
 
 def test_ide_settings_emulator_fields_present():
     cfg = IdeSettings(
+        emulator_backend="winuae",
         emulator_fs_uae="/usr/bin/fs-uae",
+        emulator_winuae="/usr/bin/winuae",
         emulator_kickstart="/roms/kick.rom",
         emulator_amiga_model="A500",
         emulator_extra_args="--zoom=1",
     )
+    assert cfg.emulator_backend == "winuae"
     assert cfg.emulator_fs_uae.endswith("fs-uae")
+    assert cfg.emulator_winuae.endswith("winuae")
     assert cfg.emulator_amiga_model == "A500"
     assert "zoom" in cfg.emulator_extra_args
 

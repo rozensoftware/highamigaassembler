@@ -1,1 +1,1 @@
-"""FS-UAE emulator launch plugin package."""
+"""FS-UAE / WinUAE emulator launch plugin package."""

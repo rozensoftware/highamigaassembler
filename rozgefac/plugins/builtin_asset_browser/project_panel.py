@@ -7,6 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import QModelIndex, Qt
 from PySide6.QtGui import QAction, QColor, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
+    QComboBox,
     QHBoxLayout,
     QMenu,
     QPushButton,
@@ -17,6 +18,14 @@ from PySide6.QtWidgets import (
 
 from rozgefac.core.plugin_api import HostAPI
 from rozgefac.services.asset_registry import load_registry, project_relative
+from rozgefac.services.project_tree_filter import (
+    FILTER_ALL,
+    FILTER_ASSEMBLY,
+    FILTER_CHOICES,
+    dir_may_contain_matches,
+    file_matches_filter,
+    skip_dirs_for_filter,
+)
 from rozgefac.ui.add_asset_dialog import run_add_asset
 from rozgefac.ui.remove_asset_dialog import run_remove_asset
 
@@ -26,6 +35,7 @@ class ProjectPanel(QWidget):
         super().__init__(parent)
         self._host = host
         self._selection = host.services.get("selection")
+        self._filter = FILTER_ALL
 
         root = QVBoxLayout(self)
         toolbar = QHBoxLayout()
@@ -36,9 +46,20 @@ class ProjectPanel(QWidget):
         add_btn.clicked.connect(self._add_asset)
         remove_btn = QPushButton("Remove…")
         remove_btn.clicked.connect(self._remove_asset)
+        self._filter_combo = QComboBox()
+        for fid, label in FILTER_CHOICES:
+            self._filter_combo.addItem(label, fid)
+        self._filter_combo.setToolTip(
+            "All: full tree including build/ (generated .s).\n"
+            "Sources: .has files.\n"
+            "Assembly: .s files only (includes build/).\n"
+            "Assets: assets/ and ★-linked files."
+        )
+        self._filter_combo.currentIndexChanged.connect(self._on_filter_changed)
         toolbar.addWidget(refresh_btn)
         toolbar.addWidget(add_btn)
         toolbar.addWidget(remove_btn)
+        toolbar.addWidget(self._filter_combo)
         toolbar.addStretch(1)
         root.addLayout(toolbar)
 
@@ -56,6 +77,11 @@ class ProjectPanel(QWidget):
         self._linked: set[str] = set()
         if self._selection is not None:
             self._selection.project_changed.connect(self.refresh)
+        self.refresh()
+
+    def _on_filter_changed(self, _index: int = 0) -> None:
+        data = self._filter_combo.currentData()
+        self._filter = str(data) if data else FILTER_ALL
         self.refresh()
 
     def refresh(self) -> None:
@@ -81,38 +107,66 @@ class ProjectPanel(QWidget):
         self._tree.expand(self._model.indexFromItem(root_item))
         for row in range(root_item.rowCount()):
             child = root_item.child(row)
-            if child and child.text().startswith("assets"):
+            if child is None:
+                continue
+            text = child.text()
+            if text.startswith("assets") or text.startswith("build"):
                 self._tree.expand(self._model.indexFromItem(child))
 
     def _populate(self, parent_item: QStandardItem, directory: Path, depth: int = 0) -> None:
         if depth > 8:
             return
-        skip = {".git", ".venv", "__pycache__", "build", "dist", ".pytest_cache", "node_modules"}
+        skip = skip_dirs_for_filter(self._filter)
         try:
             entries = sorted(directory.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
         except OSError:
             return
         project = self._host.project
+        assert project.root is not None
         for entry in entries:
             if entry.name.startswith(".") and not entry.name.endswith(".rozproj"):
                 continue
             if entry.name in skip:
                 continue
+            if entry.is_dir():
+                if self._filter != FILTER_ALL and not dir_may_contain_matches(
+                    entry,
+                    filter_id=self._filter,
+                    project_root=project.root,
+                    linked_paths=self._linked,
+                    depth=depth + 1,
+                ):
+                    continue
+                item = QStandardItem(entry.name)
+                item.setEditable(False)
+                item.setData(str(entry), Qt.ItemDataRole.UserRole)
+                parent_item.appendRow(item)
+                self._populate(item, entry, depth + 1)
+                # Drop empty dirs after filtered populate
+                if self._filter != FILTER_ALL and item.rowCount() == 0:
+                    parent_item.removeRow(item.row())
+                continue
+
+            if not file_matches_filter(
+                entry,
+                filter_id=self._filter,
+                project_root=project.root,
+                linked_paths=self._linked,
+            ):
+                continue
+
             label = entry.name
             linked = False
-            if entry.is_file() and project.root is not None:
-                rel = project_relative(project.root, entry)
-                if rel in self._linked:
-                    label = f"{entry.name} ★"
-                    linked = True
+            rel = project_relative(project.root, entry)
+            if rel in self._linked:
+                label = f"{entry.name} ★"
+                linked = True
             item = QStandardItem(label)
             item.setEditable(False)
             item.setData(str(entry), Qt.ItemDataRole.UserRole)
             if linked:
                 item.setForeground(QColor(self._host.theme.color("accent", "#e8a838")))
             parent_item.appendRow(item)
-            if entry.is_dir():
-                self._populate(item, entry, depth + 1)
 
     def _path_from_index(self, index: QModelIndex) -> Path | None:
         if not index.isValid():
@@ -150,6 +204,8 @@ class ProjectPanel(QWidget):
             ".txt",
             ".has",
         }:
+            self._host.open_document(str(path))
+        elif path.suffix.lower() == ".s":
             self._host.open_document(str(path))
 
     def _add_asset(self) -> None:

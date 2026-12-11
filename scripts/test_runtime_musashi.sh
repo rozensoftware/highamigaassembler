@@ -86,7 +86,7 @@ while IFS= read -r raw || [[ -n "$raw" ]]; do
     (cd "$ROOT" && "$PYTHON_BIN" -m hasc.cli "$test_rel" --cpu "$HASC_CPU" -o "$asm") >/dev/null
 
     echo "[runtime] flatten sections for -Fbin"
-    "$PYTHON_BIN" "$ROOT/scripts/flatten_asm_for_musashi.py" "$asm" -o "$asm_flat"
+    "$PYTHON_BIN" "$ROOT/scripts/flatten_asm_for_musashi.py" "$asm" -o "$asm_flat" --org "${MUSASHI_LOAD_ADDR:-0x10000}"
 
     lst="$BUILD_DIR/$base.lst"
     map="$BUILD_DIR/$base.symbols.json"

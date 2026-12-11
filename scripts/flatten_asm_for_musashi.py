@@ -4,6 +4,10 @@
 vasm -Fbin rejects overlapping SECTION bases (DATA/BSS/CODE all default to 0).
 Musashi's flat loader also requires the entry point at the start of the image,
 so CODE must come first and DATA/BSS bodies are appended in the same section.
+
+With ``--org`` (default ``0x10000``), emit ``org`` after the first code SECTION
+so absolute symbol encodings match the Musashi load address. The ``.bin`` file
+still starts at file offset 0; only the absolute fixups change.
 """
 
 from __future__ import annotations
@@ -13,9 +17,10 @@ import re
 from pathlib import Path
 
 SECTION_RE = re.compile(r"^\s*SECTION\b", re.IGNORECASE)
+ORG_RE = re.compile(r"^\s*org\b", re.IGNORECASE)
 
 
-def flatten(text: str) -> str:
+def flatten(text: str, *, org: int | None = 0x10000) -> str:
     lines = text.splitlines(True)
     header: list[str] = []
     sections: list[tuple[str, list[str]]] = []
@@ -55,7 +60,7 @@ def flatten(text: str) -> str:
     if not code:
         return text  # nothing to do
 
-    if not rest and len(code) == 1:
+    if not rest and len(code) == 1 and org is None:
         return text
 
     out: list[str] = list(header)
@@ -64,6 +69,15 @@ def flatten(text: str) -> str:
     for body in code:
         if first:
             out.extend(body)
+            if org is not None:
+                # Insert org after the SECTION line if not already present.
+                # body[0] is SECTION; scan early lines for existing org.
+                has_org = any(ORG_RE.match(l) for l in body[:5])
+                if not has_org:
+                    # Place immediately after SECTION directive in the output.
+                    # Find the SECTION we just extended and inject after it.
+                    insert_at = len(out) - len(body) + 1
+                    out.insert(insert_at, f"    org ${org:X}\n")
             first = False
         else:
             # Drop subsequent SECTION lines; keep the content.
@@ -81,9 +95,16 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("input")
     ap.add_argument("-o", "--output", required=True)
+    ap.add_argument(
+        "--org",
+        type=lambda s: int(s, 0),
+        default=0x10000,
+        help="Absolute org for -Fbin abs fixups (default 0x10000; use 0 to omit)",
+    )
     args = ap.parse_args()
+    org = None if args.org == 0 else int(args.org)
     src = Path(args.input).read_text(encoding="utf-8")
-    Path(args.output).write_text(flatten(src), encoding="utf-8")
+    Path(args.output).write_text(flatten(src, org=org), encoding="utf-8")
     return 0
 
 

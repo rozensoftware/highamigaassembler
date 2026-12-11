@@ -71,8 +71,15 @@ def build_map(
 ) -> dict:
     rel = parse_listing(listing)
     entry_addr = entry if entry is not None else load
+    # Flat asm assembled with ``org $LOAD`` already has absolute listing
+    # addresses; do not add ``load`` again. Relative listings (no org) stay
+    # section offsets and need ``load + off``.
+    listing_absolute = bool(rel) and load > 0 and min(rel.values()) >= load
     symbols = [
-        {"name": name, "addr": load + off}
+        {
+            "name": name,
+            "addr": (off if listing_absolute else load + off),
+        }
         for name, off in sorted(rel.items(), key=lambda kv: (kv[1], kv[0]))
     ]
     # Always expose a synthetic entry label for the load/entry PC.

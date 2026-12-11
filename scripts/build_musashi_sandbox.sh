@@ -55,8 +55,8 @@ MAP_HAS="$OUT_DIR/$BASE.hasmap.json"
 echo "[sandbox] compile $SRC_ABS (--debug for line map)"
 (cd "$ROOT" && "$PYTHON_BIN" -m hasc.cli "$SRC_ABS" --cpu "$HASC_CPU" --debug -o "$ASM")
 
-echo "[sandbox] flatten"
-"$PYTHON_BIN" "$ROOT/scripts/flatten_asm_for_musashi.py" "$ASM" -o "$FLAT"
+echo "[sandbox] flatten (org $LOAD_ADDR)"
+"$PYTHON_BIN" "$ROOT/scripts/flatten_asm_for_musashi.py" "$ASM" -o "$FLAT" --org "$LOAD_ADDR"
 
 echo "[sandbox] assemble + listing"
 "$VASM_BIN" "-m$HASC_CPU" -Fbin -L "$LST" -o "$BIN" "$FLAT"

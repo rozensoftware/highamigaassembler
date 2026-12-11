@@ -26,6 +26,7 @@ description: >-
 - Never rewrite user `Makefile`. Regenerate only `rozgefac.mk`.
 - Primary build: `make` via `HasBuildService`.
 - IDE UI prefs: `services/ide_settings.py` (`build_log/word_wrap`; default off = horizontal scroll). Edit → Preferences → General; Build Log toolbar checkbox.
+- Recent projects: QSettings `recent/projects` (max 5 full roots); File menu after Open File; `remember_recent_project` on open.
 
 ## Assets (build wiring)
 
@@ -33,7 +34,7 @@ description: >-
 - Files live under `assets/`; `#import` lines only — no Makefile media rules.
 - Add/Remove: `ui/add_asset_dialog.py`, `ui/remove_asset_dialog.py`; Project dock + Edit menu. Single Add copies into `assets/` if needed then `#import`.
 - Kind options UI: `ui/import_options_form.py` (Add dialog + Properties dock Apply). Atlas: checklist of XML frame names (`sprites=`) via `services/atlas_xml.py`; Add Asset copies companion PNG (`imagePath`) with the XML.
-- Docks: `project` (tree Add/Remove), `properties` (preview + Play/Stop/Apply); selection via `services/selection.py`.
+- Docks: `project` (tree Add/Remove + All/Sources/Assembly/Assets filter; All and Assembly include `build/*.s`), `properties` (preview + Play/Stop/Apply); selection via `services/selection.py`.
 - Delete modes: unlink only, or unlink + delete from disk.
 - Main `.has` must `#include "rozgefac_assets.has";` (wizard template does).
 
@@ -55,13 +56,13 @@ description: >-
 - Variables v1: read-only scalars/pointers; structs/arrays as hex; no watches/writes.
 - Sandbox only (no chipset). See `docs/MUSASHI_USER_GUIDE.md`.
 
-## FS-UAE (Linux launcher)
+## Emulator (Linux launcher: FS-UAE / WinUAE)
 
 - Service: `services/emulator_launch.py` (`EmulatorLaunchService`, id `emulator`).
-- Prefs → Emulator: `fs_uae`, Kickstart (required), model (default A600), extra args.
-- Plugin: `builtin_emulator` — Run → Run in FS-UAE (Ctrl+Shift+F5) / Stop Emulator.
-- Flow: project `make all` → `create_bootable_adf` → kill prior IDE FS-UAE → launch; no project → `hasc --adf` on current `.has`.
-- Re-run = kill-and-relaunch (no floppy hot-swap). WinUAE deferred.
+- Prefs → Emulator: `backend` (`fs-uae`|`winuae`); one Path field switches with backend (empty → `PATH` discover); Kickstart (required), model (default A600), extra args.
+- Plugin: `builtin_emulator` — Run → Run in Emulator (Ctrl+Shift+F5) / Stop Emulator.
+- Flow: project `make all` → `create_bootable_adf` → kill prior IDE emulator → launch; no project → `hasc --adf` on current `.has`.
+- Re-run = kill-and-relaunch (no floppy hot-swap). WinUAE: write `*.rozgefac.uae` beside ADF, `winuae -f …`.
 
 ## Builtin plugins
 
@@ -70,6 +71,7 @@ description: >-
 | `builtin_welcome` | Welcome dock |
 | `builtin_asset_browser` | Project tree + Properties docks (add/remove, Play/Stop/Apply) |
 | `builtin_has_editor` | `.has` editor + compile-current |
+| `builtin_asm_editor` | `.s` Mot/vasm editor (no BP gutter); colors from VS Code asm rules |
 | `builtin_build_log` | Make/hasc output |
 | `builtin_cpu_debug` | Musashi CPU Debug dock + Run menu |
-| `builtin_emulator` | FS-UAE Run / Stop |
+| `builtin_emulator` | FS-UAE / WinUAE Run / Stop |

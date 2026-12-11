@@ -21,7 +21,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from rozgefac.services.ide_settings import IdeSettings, load_ide_settings
+from rozgefac.services.emulator_launch import (
+    discover_emulator_binary_on_path,
+    emulator_default_binary_name,
+)
+from rozgefac.services.ide_settings import (
+    IdeSettings,
+    load_ide_settings,
+    normalize_emulator_backend,
+)
 from rozgefac.services.toolchain import ToolchainConfig, load_app_toolchain
 from rozgefac.ui.toolchain_dialog import ToolchainForm
 
@@ -115,8 +123,16 @@ class PreferencesDialog(QDialog):
         emu = QWidget()
         e_layout = QVBoxLayout(emu)
         e_form = QFormLayout()
-        self._fs_uae = QLineEdit(ide.emulator_fs_uae)
-        self._fs_uae.setPlaceholderText("fs-uae (from PATH if empty)")
+        self._backend = QComboBox()
+        self._backend.addItem("FS-UAE", "fs-uae")
+        self._backend.addItem("WinUAE", "winuae")
+        backend = normalize_emulator_backend(ide.emulator_backend)
+        self._emu_paths = {
+            "fs-uae": (ide.emulator_fs_uae or "").strip(),
+            "winuae": (ide.emulator_winuae or "").strip(),
+        }
+        self._active_backend = backend
+        self._emu_path = QLineEdit()
         self._kickstart = QLineEdit(ide.emulator_kickstart)
         self._kickstart.setPlaceholderText("Required Kickstart ROM path")
         self._model = QComboBox()
@@ -127,11 +143,24 @@ class PreferencesDialog(QDialog):
             self._model.setCurrentIndex(midx)
         else:
             self._model.setEditText(ide.emulator_amiga_model or "A600")
+        self._kbd_joy = QCheckBox("Cursor keys + Ctrl as joystick (port 1)")
+        self._kbd_joy.setChecked(bool(ide.emulator_keyboard_joystick))
+        self._kbd_joy.setToolTip(
+            "FS-UAE: joystick_port_1=keyboard\n"
+            "WinUAE: joyport1=kbd2 (cursors; Right Ctrl / Right Alt = fire)\n"
+            "Port 0 stays as mouse."
+        )
         self._extra = QLineEdit(ide.emulator_extra_args)
-        self._extra.setPlaceholderText("Optional extra FS-UAE CLI args")
+        self._extra.setPlaceholderText("Optional extra CLI args for the selected emulator")
+        e_form.addRow("Emulator", self._backend)
         e_form.addRow(
-            "FS-UAE",
-            _browse_row(self._fs_uae, self, caption="Select FS-UAE", filter="All (*);;Executable (*)"),
+            "Path",
+            _browse_row(
+                self._emu_path,
+                self,
+                caption="Select emulator binary",
+                filter="All (*);;Executable (*)",
+            ),
         )
         e_form.addRow(
             "Kickstart ROM",
@@ -143,16 +172,24 @@ class PreferencesDialog(QDialog):
             ),
         )
         e_form.addRow("Amiga model", self._model)
+        e_form.addRow("Keyboard joystick", self._kbd_joy)
         e_form.addRow("Extra args", self._extra)
         e_layout.addLayout(e_form)
         e_hint = QLabel(
-            "Linux FS-UAE launcher only (WinUAE later). Run → Run in FS-UAE builds an ADF "
-            "and kill-and-relaunches the IDE-owned emulator process."
+            "Linux: FS-UAE or native WinUAE (deb / PATH). Switching Emulator updates Path "
+            "from the saved value or the system install on PATH. Run → Run in Emulator builds "
+            "an ADF and kill-and-relaunches the IDE-owned process. Keyboard joystick uses host "
+            "cursor keys and Right Ctrl/Alt as fire (not Left Ctrl on most layouts)."
         )
         e_hint.setWordWrap(True)
         e_layout.addWidget(e_hint)
         e_layout.addStretch(1)
         tabs.addTab(emu, "Emulator")
+
+        bidx = self._backend.findData(backend)
+        self._backend.setCurrentIndex(bidx if bidx >= 0 else 0)
+        self._apply_emu_path(backend, discover=True)
+        self._backend.currentIndexChanged.connect(self._on_emulator_backend_changed)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -161,15 +198,39 @@ class PreferencesDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+    def _on_emulator_backend_changed(self, _index: int = 0) -> None:
+        self._stash_emu_path()
+        backend = normalize_emulator_backend(self._backend.currentData())
+        self._active_backend = backend
+        self._apply_emu_path(backend, discover=True)
+
+    def _stash_emu_path(self) -> None:
+        self._emu_paths[self._active_backend] = self._emu_path.text().strip()
+
+    def _apply_emu_path(self, backend: str, *, discover: bool) -> None:
+        path = (self._emu_paths.get(backend) or "").strip()
+        if not path and discover:
+            path = discover_emulator_binary_on_path(backend)
+            if path:
+                self._emu_paths[backend] = path
+        name = emulator_default_binary_name(backend)
+        self._emu_path.setPlaceholderText(f"{name} (from PATH if empty)")
+        self._emu_path.setText(path)
+
     def ide_settings(self) -> IdeSettings:
+        self._stash_emu_path()
+        backend = normalize_emulator_backend(self._backend.currentData())
         return IdeSettings(
             build_log_word_wrap=self._wrap.isChecked(),
             musashi_runner=self._musashi_runner.text().strip(),
             musashi_cpu=self._musashi_cpu.currentText().strip() or "68000",
             musashi_cycle_budget=int(self._musashi_cycles.value()),
-            emulator_fs_uae=self._fs_uae.text().strip(),
+            emulator_backend=backend,
+            emulator_fs_uae=self._emu_paths.get("fs-uae", "").strip(),
+            emulator_winuae=self._emu_paths.get("winuae", "").strip(),
             emulator_kickstart=self._kickstart.text().strip(),
             emulator_amiga_model=(self._model.currentText().strip() or "A600"),
+            emulator_keyboard_joystick=self._kbd_joy.isChecked(),
             emulator_extra_args=self._extra.text().strip(),
         )
 

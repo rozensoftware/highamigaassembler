@@ -19,6 +19,10 @@ from PySide6.QtWidgets import (
 )
 
 from rozgefac.core.plugin_api import ActionContribution, EditorContribution, PanelContribution
+from rozgefac.services.ide_settings import (
+    prune_missing_recent_projects,
+    remove_recent_project,
+)
 from rozgefac.services.rozgefac_mk import write_rozgefac_mk
 from rozgefac.services.toolchain import load_app_toolchain, save_app_toolchain
 
@@ -98,7 +102,10 @@ class MainWindow(QMainWindow):
         open_file.triggered.connect(self._open_file_dialog)
         file_menu.addAction(open_file)
 
-        file_menu.addSeparator()
+        # Recent projects are inserted after a separator, before this Save separator.
+        self._file_before_save_sep = file_menu.addSeparator()
+        self._recent_sep: Optional[QAction] = None
+        self._recent_actions: list[QAction] = []
 
         save_act = QAction("Save", self)
         save_act.setShortcut(QKeySequence.StandardKey.Save)
@@ -147,6 +154,53 @@ class MainWindow(QMainWindow):
         about = QAction("About RozGEfAC", self)
         about.triggered.connect(self._about)
         help_menu.addAction(about)
+
+        self.rebuild_recent_projects_menu()
+
+    def rebuild_recent_projects_menu(self) -> None:
+        """Refresh File menu recent links (full paths); drop missing dirs from conf."""
+        file_menu = self._menus.get("File")
+        if file_menu is None:
+            return
+        for act in self._recent_actions:
+            file_menu.removeAction(act)
+        self._recent_actions.clear()
+        if self._recent_sep is not None:
+            file_menu.removeAction(self._recent_sep)
+            self._recent_sep = None
+
+        paths = prune_missing_recent_projects()
+        if not paths:
+            return
+
+        self._recent_sep = file_menu.insertSeparator(self._file_before_save_sep)
+        for path in paths:
+            act = QAction(path, self)
+            act.setToolTip(path)
+            act.triggered.connect(
+                lambda checked=False, p=path: self._open_recent_project(p)
+            )
+            file_menu.insertAction(self._file_before_save_sep, act)
+            self._recent_actions.append(act)
+
+    def _open_recent_project(self, path: str) -> None:
+        root = Path(path)
+        if not root.is_dir():
+            remove_recent_project(path)
+            self.rebuild_recent_projects_menu()
+            QMessageBox.warning(
+                self,
+                "Open Recent Project",
+                f"Project no longer exists:\n{path}\n\nRemoved from recent list.",
+            )
+            return
+        try:
+            self._core.open_project_dir(root)
+            cfg = self._core.project.toolchain()
+            self._core.services.get("build").set_toolchain(cfg)
+            self.set_status(f"Project: {root}")
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "Open Recent Project", str(exc))
 
     def set_status(self, text: str) -> None:
         self._status.setText(text)

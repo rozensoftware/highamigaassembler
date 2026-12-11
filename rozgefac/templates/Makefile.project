@@ -9,11 +9,11 @@ include rozgefac.mk
 
 all: $(BUILD_DIR) $(EXE_FILE)
 
-# ADF is normally built by RozGEfAC (Run → Run in FS-UAE) via create_bootable_adf.
+# ADF is normally built by RozGEfAC (Run → Run in Emulator) via create_bootable_adf.
 # Optional CLI helper when xdftool/amitools is available:
 #   python -c "from hasc.amiga_toolchain import create_bootable_adf; create_bootable_adf('build/$(notdir $(EXE_FILE:.exe=.adf))', '$(EXE_FILE)')"
 adf: $(EXE_FILE)
-	@echo "ADF: use RozGEfAC Run → Run in FS-UAE (creates $(BUILD_DIR)/$(notdir $(EXE_FILE:.exe=.adf)))"
+	@echo "ADF: use RozGEfAC Run → Run in Emulator (creates $(BUILD_DIR)/$(notdir $(EXE_FILE:.exe=.adf)))"
 	@echo "Or: python -m hasc.cli $(MAIN_HAS) --adf $(BUILD_DIR)/$(notdir $(EXE_FILE:.exe=.adf))"
 
 $(BUILD_DIR):
@@ -47,4 +47,4 @@ clean:
 help:
 	@echo "Targets: all (default), compile, assemble, link, adf, clean, help"
 	@echo "MAIN_HAS=$(MAIN_HAS)  HAS_ROOT=$(HAS_ROOT)"
-	@echo "ADF: prefer RozGEfAC Run → Run in FS-UAE (kill-and-relaunch)"
+	@echo "ADF: prefer RozGEfAC Run → Run in Emulator (kill-and-relaunch)"

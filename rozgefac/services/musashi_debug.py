@@ -395,7 +395,15 @@ def build_sandbox(
 
     flatten = root / "scripts" / "flatten_asm_for_musashi.py"
     proc = subprocess.run(
-        [cfg.python, str(flatten), str(asm), "-o", str(flat)],
+        [
+            cfg.python,
+            str(flatten),
+            str(asm),
+            "-o",
+            str(flat),
+            "--org",
+            hex(load),
+        ],
         capture_output=True,
         text=True,
         check=False,

@@ -1,0 +1,3 @@
+id = "builtin_asm_editor"
+name = "68000 Assembly Editor"
+version = "0.1.0"

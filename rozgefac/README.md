@@ -4,7 +4,8 @@
 
 ## Features (through step 4)
 
-- Themed dock host + plugins (Welcome, Project, Properties, HAS editor, Build Log, CPU Debug)
+- Themed dock host + plugins (Welcome, Project, Properties, HAS editor, **68000 Assembly** editor, Build Log, CPU Debug)
+- **Project filter** — All (includes `build/` / `.s`) / Sources (`.has`) / Assembly (`.s` only) / Assets
 - Asset preview: PNG/JPEG/GIF/BMP/IFF; audio: WAV/MP3/8SVX (MOD stub)
 - **HAS toolchain** preferences (source tree vs wheel + lib root)
 - **New Project** wizard → `Makefile` + `rozgefac.mk` + `rozgefac_assets.has` + `assets/` + stub `.has`
@@ -12,10 +13,12 @@
 - **Import options UI** — kind-specific controls in Add Asset and the **Properties** dock (Play / Stop / Apply)
 - **Build Project** via `make`; Compile Current HAS as fallback
 - **CPU Debug (Musashi)** — Run → Run in Musashi… (Ctrl+F5): HAS line gutter breakpoints (red bullet), Step Over (F10) / Step Instruction (Shift+F10), continue, regs / **Variables** (locals+globals) / memory / disasm on a virtual 68000/68020 (no Amiga chipset; uses `hasc --debug` hasmap format 2)
-- **Run in FS-UAE** (Linux) — Run → Run in FS-UAE (Ctrl+Shift+F5): `make` → bootable ADF → kill-and-relaunch IDE-owned FS-UAE; Stop Emulator kills that process
+- **Run in Emulator** (Linux) — Run → Run in Emulator (Ctrl+Shift+F5): `make` → bootable ADF → kill-and-relaunch IDE-owned **FS-UAE** or **WinUAE** (prefs); Stop Emulator kills that process
 - Save / Save As / New HAS File
+- **Assembly (`.s`)** — Mot/vasm syntax colors (mnemonics vs directives, `;` comments, registers); edit and save; open from Project → Assembly filter
+- **File → recent projects** — last 5 project directories (full paths) in the IDE conf (`QSettings`); missing dirs are dropped; oldest falls off when full
 
-Not yet: scene/WYSIWYG canvas, WinUAE / Windows packaging, UAE source debugger.
+Not yet: scene/WYSIWYG canvas, Windows packaging, UAE source debugger.
 
 ## Install (Linux)
 
@@ -31,7 +34,7 @@ Not yet: scene/WYSIWYG canvas, WinUAE / Windows packaging, UAE source debugger.
 
 - **General** — Build Log line wrap (off by default → horizontal scroll; toggle also on the Build Log toolbar)
 - **Musashi** — runner path (empty → `<has_root>/build/has-musashi-runner`), CPU (`68000`/`68020`), cycle budget
-- **Emulator** — FS-UAE path (empty → `PATH`), Kickstart ROM (required), Amiga model (default A600), optional extra CLI args
+- **Emulator** — backend (FS-UAE or WinUAE); Path switches with the backend (empty → discover `fs-uae` / `winuae` on `PATH`); Kickstart ROM (required), Amiga model (default A600), keyboard joystick (cursors + Right Ctrl/Alt fire, on by default), optional extra CLI args
 - **HAS Toolchain** — compiler mode and paths:
 
 | Mode | Compiler | Libs / tools |
@@ -89,13 +92,13 @@ Sandbox builds use `hasc --debug` (format-2 `.hasmap.json` with line labels + fr
 Variables refresh on each stop (frame/stack/reg locals and labeled globals via `mem_read`).
 This validates codegen/ABI on a virtual CPU; it does **not** emulate copper/blitter/Paula.
 
-## Run in FS-UAE (Linux)
+## Run in Emulator (Linux)
 
-1. Edit → Preferences → **Emulator**: set Kickstart ROM (and FS-UAE if not on `PATH`).
-2. Open a project (or a `.has` tab) → **Run → Run in FS-UAE** (Ctrl+Shift+F5).
+1. Edit → Preferences → **Emulator**: choose **FS-UAE** or **WinUAE** (Path updates to the saved or system binary), set Kickstart ROM, and override Path only if needed.
+2. Open a project (or a `.has` tab) → **Run → Run in Emulator** (Ctrl+Shift+F5).
 3. Project path: `make all` → `create_bootable_adf` → `build/<stem>.adf` → launch.
-4. Re-run **kills** the previous IDE-owned FS-UAE process and starts a new one (no floppy hot-swap).
+4. Re-run **kills** the previous IDE-owned emulator process and starts a new one (no floppy hot-swap).
 5. **Run → Stop Emulator** terminates that process only.
 
-WinUAE / Windows is deferred; Musashi remains the HAS line debugger.
+WinUAE uses a generated `*.rozgefac.uae` beside the ADF (`use_gui=no`, Kickstart, DF0, model preset). With **Keyboard joystick** enabled (default): FS-UAE `joystick_port_1=keyboard`, WinUAE `joyport1=kbd2` (cursors; Right Ctrl/Alt = fire). Musashi remains the HAS line debugger.
 

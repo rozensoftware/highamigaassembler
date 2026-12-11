@@ -26,7 +26,7 @@ class HasEditorPlugin(Plugin):
         host.register_editor(
             EditorContribution(
                 id="has_editor",
-                suffixes=[".has", ".s", ".md", ".txt", ".json", ".toml", ".mk"],
+                suffixes=[".has", ".md", ".txt", ".json", ".toml", ".mk"],
                 factory=create_has_editor,
                 display_name="HAS / Text",
             )

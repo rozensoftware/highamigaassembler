@@ -1,4 +1,4 @@
-"""Run / Stop FS-UAE for the open project or current .has file."""
+"""Run / Stop FS-UAE or WinUAE for the open project or current .has file."""
 
 from __future__ import annotations
 
@@ -7,21 +7,21 @@ from pathlib import Path
 from PySide6.QtWidgets import QMessageBox, QTabWidget
 
 from rozgefac.core.plugin_api import ActionContribution, HostAPI, Plugin
-from rozgefac.services.emulator_launch import EmulatorLaunchError
+from rozgefac.services.emulator_launch import EmulatorLaunchError, emulator_display_name
 from rozgefac.services.toolchain import load_app_toolchain
 
 
 class EmulatorPlugin(Plugin):
     id = "builtin_emulator"
-    name = "FS-UAE Launcher"
-    version = "0.1.0"
+    name = "Emulator Launcher"
+    version = "0.2.0"
 
     def activate(self, host: HostAPI) -> None:
         self._host = host
         host.register_action(
             ActionContribution(
-                id="run.fsuae",
-                text="Run in FS-UAE",
+                id="run.emulator",
+                text="Run in Emulator",
                 callback=self._run,
                 menu="Run",
                 shortcut="Ctrl+Shift+F5",
@@ -29,7 +29,7 @@ class EmulatorPlugin(Plugin):
         )
         host.register_action(
             ActionContribution(
-                id="run.fsuae_stop",
+                id="run.emulator_stop",
                 text="Stop Emulator",
                 callback=self._stop,
                 menu="Run",
@@ -42,6 +42,7 @@ class EmulatorPlugin(Plugin):
         emu = host.services.get("emulator")
         ide = host.services.get("ide_settings").settings
         build = host.services.get("build")
+        label = emulator_display_name(ide.emulator_backend)
 
         try:
             if host.project.is_open and host.project.root is not None:
@@ -53,7 +54,7 @@ class EmulatorPlugin(Plugin):
                 if path is None:
                     QMessageBox.information(
                         win,
-                        "Run in FS-UAE",
+                        "Run in Emulator",
                         "Open a project or a .has file tab first.",
                     )
                     return
@@ -62,18 +63,18 @@ class EmulatorPlugin(Plugin):
                 out_dir = path.parent / "build"
                 adf = emu.prepare_has_adf(path, cfg=cfg, out_dir=out_dir)
             emu.run_adf(adf, ide)
-            win.set_status(f"FS-UAE running: {adf.name}")
+            win.set_status(f"{label} running: {adf.name}")
         except EmulatorLaunchError as exc:
-            QMessageBox.warning(win, "Run in FS-UAE", str(exc))
-            win.set_status("FS-UAE launch failed")
+            QMessageBox.warning(win, "Run in Emulator", str(exc))
+            win.set_status(f"{label} launch failed")
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(win, "Run in FS-UAE", str(exc))
-            win.set_status("FS-UAE launch failed")
+            QMessageBox.warning(win, "Run in Emulator", str(exc))
+            win.set_status(f"{label} launch failed")
 
     def _stop(self) -> None:
         emu = self._host.services.get("emulator")
         emu.stop()
-        self._host.main_window.set_status("FS-UAE stopped")
+        self._host.main_window.set_status("Emulator stopped")
 
     def _current_has_path(self) -> Path | None:
         tabs = self._host.main_window.findChild(QTabWidget)
