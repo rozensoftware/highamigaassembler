@@ -1,0 +1,22 @@
+// Compile/link smoke. Run only on an Amiga with valid chip RAM and takeover.
+bss_chip blit_copy_buffers:
+    blit_source.w[320]
+    blit_destination.w[384]
+
+code main:
+    extern func TakeSystem() -> int;
+    extern func ReleaseSystem() -> int;
+    extern func BlitCopyRect(src: byte*, dst: byte*, widthBytes: int, heightRows: int, srcStrideBytes: int, dstStrideBytes: int) -> int;
+
+    asm {
+        jsr main
+        rts
+    }
+
+    proc main() -> int {
+        call TakeSystem();
+        // Copy a 64x16-pixel single-plane rectangle; row strides differ.
+        var status: int = BlitCopyRect(&blit_source, &blit_destination, 8, 16, 40, 48);
+        call ReleaseSystem();
+        return status;
+    }

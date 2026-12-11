@@ -6,6 +6,12 @@ All notable changes to the HAS (High Assembler) project will be documented in th
 
 ### Added
 
+- **`BlitCopyRect`** (`lib/blitter.s`): synchronous, opaque rectangular
+  chip-RAM copy with independent row strides, word alignment, large-transfer
+  splitting, and explicit validation/DMA error results. Auto-linked by the CLI
+  and `build_example.sh`; no screen-mode or BOB dependency. See
+  [Rectangular chip-memory copy](BLIT_COPY_RECT.md).
+
 - **ZX0 v2 decompress + host packer**: `lib/zx0.s` (`Zx0Decompress`, a5-safe)
   wraps vendored `lib/unzx0_68000.s` (Emmanuel Marty; zlib). Auto-link via
   `amiga_toolchain` / `build_example.sh`. Host tool `tools/zx0_packer.py`

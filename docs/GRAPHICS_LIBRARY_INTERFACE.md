@@ -87,6 +87,10 @@ vlink -bamigahunk -o my_program my_program.o graphics.o
 
 ## Available Functions
 
+For mode-independent rectangular chip-memory transfers, see
+[`BlitCopyRect`](BLIT_COPY_RECT.md). It takes a byte width, row count, and
+independent source/destination strides; it does not replace BOB drawing.
+
 ### Graphics Initialization
 
 #### SetGraphicsMode(mode: int) -> int

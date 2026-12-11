@@ -104,6 +104,7 @@ LIB_SOURCES=(
     "$LIB_DIR/copper.s"
     "$LIB_DIR/font8x8.s"
     "$LIB_DIR/helpers.s"
+    "$LIB_DIR/blitter.s"
     "$LIB_DIR/takeover.s"
     "$LIB_DIR/input.s"
     "$LIB_DIR/keyboard.s"
@@ -265,6 +266,7 @@ done
 ORDERED_LIBS=(
     "$LIB_DIR/debug.s"
     "$LIB_DIR/helpers.s"
+    "$LIB_DIR/blitter.s"
     "$LIB_DIR/takeover.s"
     "$LIB_DIR/graphics.s"
     "$LIB_DIR/copper.s"
