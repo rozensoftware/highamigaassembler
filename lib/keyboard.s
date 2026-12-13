@@ -25,11 +25,6 @@ Keys         dcb.b      256,0                            ; Keys[code]=$FF if hel
 
              xref       VBRBase
 
-; ~90 us keyboard handshake one-shot (E-clock ~709–716 kHz). CIA-A Timer B
-; only — CIAB Timer B stays free for ptplayer.
-KEY_HANDSHAKE_TICKS EQU 64
-
-
     SECTION    code,CODE
     EVEN
 
@@ -159,20 +154,21 @@ keyb_interrupt:
 .break:
              clr.b      (a0,d1.w)
 .ack:
-; Handshake: hold KDAT low >= ~85 us. Do NOT busy-wait on byte VHPOSR —
-; that is HPOS, not a scanline (helpers.s / HRM). Use CIA-A Timer B one-shot
-; (~90 us E-clocks). CIAB Timer B stays free for ptplayer (Abyssal audio).
-; AGE releases asynchronously on TB IRQ; HAS polls START in-ISR for a
-; smaller change while keeping a5=CUSTOM.
+; Three scanline edges hold KDAT low for >= two full lines (~128 us).
+; Read the complete vertical position, not HPOS. Do not program CIA timers:
+; timer.device can own CIA-A Timer B, and DOS disk I/O needs it after quit.
              bset.b     #6,CIAACRA                   ; SPMODE output → KDAT low
              move.b     #$ff,CIAASDR
-             lea        CIAA,a0
-             move.b     #$08,CIACRB(a0)              ; one-shot (RUNMODE), stopped
-             move.b     #KEY_HANDSHAKE_TICKS&$ff,CIATBLO(a0)
-             move.b     #KEY_HANDSHAKE_TICKS>>8,CIATBHI(a0) ; load+start one-shot
-.wait_tb:
-             btst.b     #0,CIACRB(a0)                ; START clears when one-shot ends
-             bne.s      .wait_tb
+             moveq      #3-1,d0
+.waitlines:
+             move.l     VPOSR(a5),d1
+             and.l      #$1ff00,d1
+.stepline:
+             move.l     VPOSR(a5),d2
+             and.l      #$1ff00,d2
+             cmp.l      d1,d2
+             beq.s      .stepline
+             dbf        d0,.waitlines
              bclr.b     #6,CIAACRA                   ; serial input again
 
 .return:
