@@ -1668,7 +1668,9 @@ PrepBOB:
 GetBobBackground:
     link a6,#0
     movem.l d1-d7/a0-a4,-(sp)
-    
+    ; Blitter ops require a5=CUSTOM; repair if a caller/library scratched it.
+    lea CUSTOM,a5
+
     move.l 8(a6),a1        ; a1 = handle (runtime struct pointer)
 
     ; Check if background was allocated (bit0 in flag word at offset 16)
@@ -1707,7 +1709,9 @@ GetBobBackground:
 PasteBackground:
     link a6,#0
     movem.l d1-d7/a0-a4,-(sp)
-    
+    ; Blitter ops require a5=CUSTOM; repair if a caller/library scratched it.
+    lea CUSTOM,a5
+
     move.l 8(a6),a1        ; a1 = handle (runtime struct pointer)
 
     ; Check if background was allocated (bit0 in flag word at offset 16)
@@ -1731,6 +1735,377 @@ PasteBackground:
     moveq #0,d0
     movem.l (sp)+,d1-d7/a0-a4
     unlk a6
+    rts
+
+; =============================================================================
+; Lores-clipped BOB paste / background (mode 0 only, no Y clip, W=320)
+; =============================================================================
+;
+; Clip window (shared):
+;   fully off when x+bob_w <= 0 or x >= 320 → no-op
+;   draw_x = max(x, 0); src_px = draw_x - x; vis ends at min(x+bob_w, 320)
+;
+; PasteBobClipped: word-chunk source window with AMOD/BMOD skip, optional
+; BLTAFWM left sub-word crop when (src_px&15)!=0. Never falls back to
+; unclipped DrawBob outside mode 0.
+;
+; Get/PasteBackgroundClipped: word-aligned dense bg window covering the
+; visible words (+ one shift spill word if draw_x&15 and still on-screen),
+; packed at bg_ptr+4. CreateBob buffer size unchanged (bg_chunks clamped to
+; ceil(bob_w/16)). Identical (x,y) → identical window for save/restore.
+; -----------------------------------------------------------------------------
+
+; BobClippedLoresPasteParams
+; In:  d0.w = x (signed), d4.w = bob_w
+; Out: Z set = no-op; else d0.w=draw_x, d2.w=src_px, d3.w=blit_chunks, d7.w=full_chunks
+; Clobbers: d6
+BobClippedLoresPasteParams:
+    move.w  d0,d6                   ; d6 = x
+    cmp.w   #320,d6
+    bge.s   .bclpp_noop
+    move.w  d6,d2
+    add.w   d4,d2                   ; d2 = x + bob_w
+    ble.s   .bclpp_noop
+
+    move.w  d6,d0                   ; draw_x = x
+    bpl.s   .bclpp_draw_ok
+    moveq   #0,d0                   ; draw_x = 0
+.bclpp_draw_ok:
+    move.w  d0,d2
+    sub.w   d6,d2                   ; src_px = draw_x - x
+
+    move.w  d4,d7
+    addi.w  #15,d7
+    lsr.w   #4,d7                   ; full_chunks
+
+    move.w  d2,d3
+    lsr.w   #4,d3                   ; src_chunk
+    neg.w   d3
+    add.w   d7,d3                   ; blit_chunks = full_chunks - src_chunk
+
+    move.w  d0,d6
+    lsr.w   #4,d6                   ; draw_x >> 4
+    neg.w   d6
+    addi.w  #20,d6                  ; max chunks to right edge
+    cmp.w   d6,d3
+    ble.s   .bclpp_blit_ok
+    move.w  d6,d3
+.bclpp_blit_ok:
+    tst.w   d3
+    ble.s   .bclpp_noop
+    rts
+
+.bclpp_noop:
+    moveq   #0,d3
+    rts
+
+; BobClippedLoresBgParams
+; In:  d0.w = x (signed), d4.w = bob_w
+; Out: Z set = no-op; else d0.w=align_x, d3.w=bg_chunks
+; Clobbers: d2, d6, d7
+BobClippedLoresBgParams:
+    move.w  d0,d6                   ; d6 = x
+    cmp.w   #320,d6
+    bge.s   .bclbp_noop
+    move.w  d6,d2
+    add.w   d4,d2                   ; d2 = x + bob_w
+    ble.s   .bclbp_noop
+
+    move.w  d6,d0                   ; draw_x candidate
+    bpl.s   .bclbp_draw_ok
+    moveq   #0,d0
+.bclbp_draw_ok:
+    ; vis_end = min(x+bob_w, 320) still in d2 from above before clamp
+    cmp.w   #320,d2
+    ble.s   .bclbp_ve_ok
+    move.w  #320,d2
+.bclbp_ve_ok:
+    move.w  d0,d7                   ; d7 = draw_x
+    andi.w  #$FFF0,d0               ; d0 = align_x
+
+    ; content words covering [draw_x, vis_end)
+    move.w  d2,d6
+    subq.w  #1,d6
+    lsr.w   #4,d6                   ; last word index
+    move.w  d0,d3
+    lsr.w   #4,d3                   ; first word index
+    sub.w   d3,d6
+    addq.w  #1,d6                   ; d6 = content bg_chunks
+
+    ; one shift spill word if draw_x&15 and still on-screen
+    move.w  d7,d2
+    andi.w  #15,d2
+    beq.s   .bclbp_no_spill
+    move.w  d0,d2
+    move.w  d6,d3
+    lsl.w   #4,d3
+    add.w   d3,d2                   ; align_x + chunks*16
+    cmp.w   #320,d2
+    bge.s   .bclbp_no_spill
+    addq.w  #1,d6
+.bclbp_no_spill:
+    move.w  d6,d3                   ; bg_chunks
+
+    ; clamp to screen words (20)
+    move.w  d0,d2
+    lsr.w   #4,d2                   ; first
+    move.w  d2,d6
+    add.w   d3,d6
+    cmp.w   #20,d6
+    ble.s   .bclbp_scr_ok
+    move.w  #20,d3
+    sub.w   d2,d3
+.bclbp_scr_ok:
+    ; clamp to CreateBob buffer words = ceil(bob_w/16)
+    move.w  d4,d6
+    addi.w  #15,d6
+    lsr.w   #4,d6
+    cmp.w   d6,d3
+    ble.s   .bclbp_sz_ok
+    move.w  d6,d3
+.bclbp_sz_ok:
+    tst.w   d3
+    ble.s   .bclbp_noop
+    rts
+
+.bclbp_noop:
+    moveq   #0,d3
+    rts
+
+; DrawBobClippedLores — opaque paste of a horizontal source window
+; a0 = object pixels (header skipped, advanced by src_chunk*2)
+; d0.w = draw_x, d1.w = y, d3.w = blit_chunks
+; d4.w = AMOD = (full_chunks-blit_chunks)*2, d5.w = height, d6.w = BLTAFWM
+DrawBobClippedLores:
+    move.l  gfx_current_screen_ptr,a2
+    mulu    #SCREEN_WIDTH320/8*BITPLANES320,d1
+    add.l   d1,a2
+    ext.l   d0
+    ror.l   #4,d0
+    add.w   d0,d0
+    adda.w  d0,a2
+    swap    d0
+
+    WAITBLIT
+
+    move.l  a0,BLTAPT(a5)
+    move.l  a2,BLTDPT(a5)
+    move.w  d6,BLTAFWM(a5)
+    move.w  #$FFFF,BLTALWM(a5)
+    or.w    #$09F0,d0
+    move.w  d0,BLTCON0(a5)
+    move.w  #0,BLTCON1(a5)
+    move.w  d4,BLTAMOD(a5)
+
+    move.w  d3,d7
+    add.w   d7,d7                   ; blit_chunks*2
+    move.w  #40,d2
+    sub.w   d7,d2
+    move.w  d2,BLTDMOD(a5)
+
+    move.w  d5,d6
+    mulu    #BITPLANES320,d6
+    lsl.w   #6,d6
+    or.w    d3,d6
+    move.w  d6,BLTSIZE(a5)
+    rts
+
+; DrawBobWithMaskClippedLores — masked sibling of DrawBobClippedLores
+; a0 = object, a1 = mask (both header-skipped + src_chunk advanced)
+; d0/d1/d3/d4/d5/d6 as DrawBobClippedLores
+DrawBobWithMaskClippedLores:
+    move.l  gfx_current_screen_ptr,a2
+    mulu    #SCREEN_WIDTH320/8*BITPLANES320,d1
+    add.l   d1,a2
+    ext.l   d0
+    ror.l   #4,d0
+    add.w   d0,d0
+    adda.w  d0,a2
+    swap    d0
+
+    WAITBLIT
+
+    move.l  a1,BLTAPT(a5)
+    move.l  a0,BLTBPT(a5)
+    move.l  a2,BLTCPT(a5)
+    move.l  a2,BLTDPT(a5)
+    move.w  d6,BLTAFWM(a5)
+    move.w  #$FFFF,BLTALWM(a5)
+    move.w  d0,BLTCON1(a5)
+    or.w    #$0FCA,d0
+    move.w  d0,BLTCON0(a5)
+    move.w  d4,BLTAMOD(a5)
+    move.w  d4,BLTBMOD(a5)
+
+    move.w  d3,d7
+    add.w   d7,d7
+    move.w  #40,d2
+    sub.w   d7,d2
+    move.w  d2,BLTDMOD(a5)
+    move.w  d2,BLTCMOD(a5)
+
+    move.w  d5,d6
+    mulu    #BITPLANES320,d6
+    lsl.w   #6,d6
+    or.w    d3,d6
+    move.w  d6,BLTSIZE(a5)
+    rts
+
+; -----------------------------------------------------------------------------
+; Function: PasteBobClipped
+; Input: 8(a6)=handle, 12(a6)=x, 16(a6)=y, 20(a6)=mode
+; Output: d0=0
+; Description: Lores-only horizontally clipped PasteBob. Silent no-op when
+;              gfx_current_mode != 0 or the BOB is fully off-screen in X.
+; Notes: mode 0 opaque / 1 masked. No Y clip. Does not call unclipped DrawBob.
+; -----------------------------------------------------------------------------
+    XDEF PasteBobClipped
+PasteBobClipped:
+    link    a6,#0
+    movem.l d1-d7/a0-a4,-(sp)
+    lea     CUSTOM,a5
+
+    tst.w   gfx_current_mode
+    bne     .pbc_done
+
+    move.l  8(a6),a1                ; handle
+    move.l  12(a6),d0               ; x
+    move.l  16(a6),d1               ; y
+    move.l  20(a6),d2               ; mode (keep until after param compute)
+
+    move.w  18(a1),d4               ; bob_w
+    move.w  20(a1),d5               ; height
+
+    ; Paste params clobber d6/d7; preserve mode in a4
+    move.l  d2,a4
+    jsr     BobClippedLoresPasteParams
+    beq     .pbc_done               ; Z set → no-op
+
+    ; d0=draw_x d2=src_px d3=blit_chunks d7=full_chunks d5=height
+    move.l  (a1),a0                 ; data_ptr
+    addq.l  #4,a0                   ; skip header
+    move.w  d2,d6
+    lsr.w   #4,d6                   ; src_chunk
+    add.w   d6,d6                   ; bytes
+    adda.w  d6,a0                   ; advance by src_chunk words
+
+    ; AMOD = (full_chunks - blit_chunks)*2
+    move.w  d7,d4
+    sub.w   d3,d4
+    add.w   d4,d4
+
+    ; BLTAFWM = $FFFF >> (src_px&15) when sub-word left crop
+    move.w  #$FFFF,d6
+    move.w  d2,d7
+    andi.w  #15,d7
+    beq.s   .pbc_afwm_ok
+    lsr.w   d7,d6
+.pbc_afwm_ok:
+    ; reload y (param compute left d1 alone, but DrawBob* clobber path uses it)
+    move.l  16(a6),d1
+
+    cmpa.l  #0,a4
+    bne.s   .pbc_masked
+
+    jsr     DrawBobClippedLores
+    bra.s   .pbc_done
+
+.pbc_masked:
+    move.l  4(a1),a3                ; mask_ptr
+    addq.l  #4,a3
+    move.w  d2,d7
+    lsr.w   #4,d7
+    add.w   d7,d7
+    adda.w  d7,a3
+    move.l  a3,a1                   ; A1 = mask for DrawBobWithMaskClippedLores
+    jsr     DrawBobWithMaskClippedLores
+
+.pbc_done:
+    moveq   #0,d0
+    movem.l (sp)+,d1-d7/a0-a4
+    unlk    a6
+    rts
+
+; -----------------------------------------------------------------------------
+; Function: GetBobBackgroundClipped
+; Input: 8(a6)=handle, 12(a6)=x, 16(a6)=y
+; Output: d0=0
+; Description: Lores-only clipped background save into the BOB bg buffer.
+; Notes: No-op when mode != 0, no bg flag, or fully off-screen in X.
+; -----------------------------------------------------------------------------
+    XDEF GetBobBackgroundClipped
+GetBobBackgroundClipped:
+    link    a6,#0
+    movem.l d1-d7/a0-a4,-(sp)
+    lea     CUSTOM,a5
+
+    tst.w   gfx_current_mode
+    bne     .gbc_done
+
+    move.l  8(a6),a1
+    move.w  16(a1),d0
+    andi.w  #1,d0
+    beq     .gbc_done
+
+    move.l  12(a6),d0               ; x
+    move.w  18(a1),d4               ; bob_w
+    jsr     BobClippedLoresBgParams
+    beq     .gbc_done               ; Z → no-op
+
+    ; d0=align_x d3=bg_chunks — width for PrepBOB = bg_chunks*16
+    move.l  16(a6),d1               ; y
+    move.w  d3,d4
+    lsl.w   #4,d4                   ; width in pixels
+    move.w  20(a1),d5               ; height
+    move.l  8(a1),a0                ; bg_ptr
+    addq.l  #4,a0                   ; dense pack after header
+    jsr     PrepBOB
+
+.gbc_done:
+    moveq   #0,d0
+    movem.l (sp)+,d1-d7/a0-a4
+    unlk    a6
+    rts
+
+; -----------------------------------------------------------------------------
+; Function: PasteBackgroundClipped
+; Input: 8(a6)=handle, 12(a6)=x, 16(a6)=y
+; Output: d0=0
+; Description: Lores-only clipped background restore from the BOB bg buffer.
+; Notes: Must use the same (x,y) as GetBobBackgroundClipped. Mode/flag/off
+;        screen no-ops match the save path.
+; -----------------------------------------------------------------------------
+    XDEF PasteBackgroundClipped
+PasteBackgroundClipped:
+    link    a6,#0
+    movem.l d1-d7/a0-a4,-(sp)
+    lea     CUSTOM,a5
+
+    tst.w   gfx_current_mode
+    bne     .pbgc_done
+
+    move.l  8(a6),a1
+    move.w  16(a1),d0
+    andi.w  #1,d0
+    beq     .pbgc_done
+
+    move.l  12(a6),d0               ; x
+    move.w  18(a1),d4               ; bob_w
+    jsr     BobClippedLoresBgParams
+    beq     .pbgc_done
+
+    move.l  16(a6),d1               ; y
+    move.w  d3,d4
+    lsl.w   #4,d4
+    move.w  20(a1),d5
+    move.l  8(a1),a0
+    addq.l  #4,a0
+    jsr     DrawBob                 ; shift 0 at align_x; dense src → screen
+
+.pbgc_done:
+    moveq   #0,d0
+    movem.l (sp)+,d1-d7/a0-a4
+    unlk    a6
     rts
 
 ; GetBobPalette: Return pointer to BOB's palette

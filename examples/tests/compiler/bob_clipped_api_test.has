@@ -1,0 +1,91 @@
+// Compile/link smoke for lores-clipped BOB APIs.
+// Runtime path expects TakeSystem + SetGraphicsMode(0) and a tiny CreateBob.
+// Calls clipped paste/background at x=-48, 100, 304, 320 (edge / on / off).
+
+code main:
+    extern func TakeSystem() -> int;
+    extern func ReleaseSystem() -> int;
+    extern func SetGraphicsMode(mode: int) -> int;
+    extern func HeapInit() -> void;
+    extern func CreateBob(descriptor_ptr: int, save_background: int) -> int;
+    extern func DestroyBob(handle: int) -> void;
+    extern func PasteBobClipped(handle: int, x: int, y: int, mode: int) -> void;
+    extern func GetBobBackgroundClipped(handle: int, x: int, y: int) -> void;
+    extern func PasteBackgroundClipped(handle: int, x: int, y: int) -> void;
+    extern var bob_clipped_test_desc: int;
+
+    asm {
+        jsr main
+        rts
+    }
+
+    proc main() -> int {
+        var bob: int;
+        var mode_ok: int;
+
+        call TakeSystem();
+        mode_ok = SetGraphicsMode(0);
+        if (mode_ok == -1) {
+            call ReleaseSystem();
+            return -1;
+        }
+        call HeapInit();
+
+        bob = CreateBob(&bob_clipped_test_desc, 1);
+        if (bob == -1) {
+            call ReleaseSystem();
+            return -10;
+        }
+
+        // Left overhang, mid-screen, right overhang, fully off-right.
+        call GetBobBackgroundClipped(bob, -48, 40);
+        call PasteBobClipped(bob, -48, 40, 1);
+        call PasteBackgroundClipped(bob, -48, 40);
+
+        call GetBobBackgroundClipped(bob, 100, 40);
+        call PasteBobClipped(bob, 100, 40, 1);
+        call PasteBackgroundClipped(bob, 100, 40);
+
+        call GetBobBackgroundClipped(bob, 304, 40);
+        call PasteBobClipped(bob, 304, 40, 0);
+        call PasteBackgroundClipped(bob, 304, 40);
+
+        call GetBobBackgroundClipped(bob, 320, 40);
+        call PasteBobClipped(bob, 320, 40, 1);
+        call PasteBackgroundClipped(bob, 320, 40);
+
+        call DestroyBob(bob);
+        call ReleaseSystem();
+        return 0;
+    }
+
+    asm {
+    ; 32x1 lores test BOB (5 planes), with mask — width fits CreateBob bg math.
+bob_clipped_test_data:
+        dc.w 32,1
+        dc.w $FFFF,$8000
+        dc.w $FFFF,$4000
+        dc.w $FFFF,$2000
+        dc.w $FFFF,$1000
+        dc.w $FFFF,$0800
+
+bob_clipped_test_mask:
+        dc.w 32,1
+        dc.w $FFFF,$FFFF
+        dc.w $FFFF,$FFFF
+        dc.w $FFFF,$FFFF
+        dc.w $FFFF,$FFFF
+        dc.w $FFFF,$FFFF
+
+bob_clipped_test_palette:
+        dc.w $000,$00F
+        even
+
+bob_clipped_test_desc:
+        dc.l bob_clipped_test_data
+        dc.l bob_clipped_test_mask
+        dc.l bob_clipped_test_palette
+        dc.w 32
+        dc.w 1
+        dc.w 2
+    }

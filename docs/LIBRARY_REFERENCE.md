@@ -954,6 +954,34 @@ extern func PasteBackground(handle: int, x: int, y: int) -> void;
 call PasteBackground(bob, old_x, old_y);
 ```
 
+### Lores-clipped paste / background (`PasteBobClipped`, `GetBobBackgroundClipped`, `PasteBackgroundClipped`)
+
+Horizontally clipped BOB helpers for **mode 0** (320×256 lores) only. Same stack ABI as the unclipped trio. Silent no-op when `gfx_current_mode != 0` (never fall through to unclipped `DrawBob`). No Y clip. `CreateBob` background buffer size is unchanged.
+
+| Rule | Detail |
+|------|--------|
+| Screen W | 320; `bob_w` from handle `+18` |
+| Fully off | `x+bob_w <= 0` or `x >= 320` → no-op |
+| Visible X | `draw_x = max(x,0)`; `src_px = draw_x - x`; visible ends at `min(x+bob_w, 320)` |
+| `PasteBobClipped` | Word-chunk source window; `AMOD`/`BMOD` skip clipped source words; left sub-word crop via `BLTAFWM = $FFFF>>(src_px&15)` when needed; `mode` 0 opaque / 1 masked |
+| Clipped background | Only if handle has bg (flag bit0). Word-aligned window at `align_x = draw_x&~15` covering visible words (+ one shift spill word if `draw_x&15` and still on-screen). Dense-packed at `bg_ptr+4`. Identical `(x,y)` for get/paste |
+
+```has
+extern func PasteBobClipped(handle: int, x: int, y: int, mode: int) -> void;
+extern func GetBobBackgroundClipped(handle: int, x: int, y: int) -> void;
+extern func PasteBackgroundClipped(handle: int, x: int, y: int) -> void;
+```
+
+**Double-buffer style movement (clipped):**
+
+```has
+call WaitVBlank();
+call PasteBackgroundClipped(bob, px, py);   // erase old
+px = px - 3;                                // may cross left/right edge
+call GetBobBackgroundClipped(bob, px, py);  // save under new pos
+call PasteBobClipped(bob, px, py, 1);       // draw clipped
+```
+
 ### `GetBobPalette(handle: int) -> int*`
 
 Returns a pointer to the BOB's colour palette (from the original descriptor).

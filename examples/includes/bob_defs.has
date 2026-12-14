@@ -15,6 +15,9 @@ extern func DestroyBob(handle: int) -> void;
 extern func PasteBob(handle: int, x: int, y: int, mode: int) -> void;
 extern func GetBobBackground(handle: int, x: int, y: int) -> void;
 extern func PasteBackground(handle: int, x: int, y: int) -> void;
+extern func PasteBobClipped(handle: int, x: int, y: int, mode: int) -> void;
+extern func GetBobBackgroundClipped(handle: int, x: int, y: int) -> void;
+extern func PasteBackgroundClipped(handle: int, x: int, y: int) -> void;
 
 // --- Accessors ---
 extern func GetBobPalette(handle: int) -> int;
