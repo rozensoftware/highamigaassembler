@@ -1,6 +1,12 @@
 # RozGEfAC
 
-**Rozen's Game Environment for Amiga Computers** — a plugin-hosted desktop IDE for [HAS](../README.md) (High Amiga Assembler). Linux is the development platform; the same PySide6 codebase is intended to run on Windows later.
+**Rozen's Game Environment for Amiga Computers** — the integrated desktop
+environment for [HAS](../README.md) developers. It brings source and assembly
+editing, project and asset management, builds, and CPU debugging into one
+plugin-hosted workspace, with Linux emulator launching as an additional
+workflow. HAS remains usable independently from the command line. Linux is the
+current development platform; the same PySide6 codebase is intended to run on
+Windows later.
 
 ## Features (through step 4)
 
@@ -20,12 +26,16 @@
 
 Not yet: scene/WYSIWYG canvas, Windows packaging, UAE source debugger.
 
-## Install (Linux)
+## Quick launch (Linux source checkout)
+
+For the complete setup steps, including optional build, debugger, and emulator tools, see the
+[RozGEfAC installation guide](../docs/ROZGEFAC_INSTALLATION.md). From the repository root, after
+installing the IDE dependencies:
 
 ```bash
-.venv/bin/pip install -e '.[ide]'
-.venv/bin/python3 -m rozgefac
-.venv/bin/python3 -m rozgefac /path/to/project-dir
+.venv/bin/python -m pip install -e '.[ide]'
+.venv/bin/python -m rozgefac
+.venv/bin/python -m rozgefac /path/to/project-dir
 ```
 
 ## Preferences

@@ -66,6 +66,18 @@ If a feature cannot preserve predictable assembly behavior, it belongs in toolin
 - **Heap Management**: Dynamic memory allocation primitives
 - **System Integration**: AmigaDOS/Exec library interfaces
 
+## Integrated Development Environment
+
+[RozGEfAC](rozgefac/README.md) is the integrated desktop environment for HAS
+developers. It brings HAS and assembly editing, project and asset management,
+build output, and CPU debugging together in one plugin-hosted IDE. On Linux it
+can also build and launch projects in FS-UAE or WinUAE. The compiler remains
+usable from the command line without the IDE.
+
+See the [RozGEfAC overview](rozgefac/README.md) and its
+[installation guide](docs/ROZGEFAC_INSTALLATION.md) to set it up from a source
+checkout.
+
 ## 🚀 Quick Start
 
 ### Installation
@@ -178,6 +190,7 @@ Legacy two-step scripts remain available: `./scripts/build.sh` and
 ### Essential Guides
 
 - **[docs/INSTALL.md](docs/INSTALL.md)** - Installation and quick verification
+- **[docs/ROZGEFAC_INSTALLATION.md](docs/ROZGEFAC_INSTALLATION.md)** - Install and launch the RozGEfAC IDE for HAS development
 - **[docs/COMPILER_DEVELOPERS_GUIDE.md](docs/COMPILER_DEVELOPERS_GUIDE.md)** - Architecture and internals
 - **[docs/CODE_GENERATOR_WALKTHROUGH.md](docs/CODE_GENERATOR_WALKTHROUGH.md)** - Visual emission flow and three worked HAS-to-assembly examples
 - **[docs/DEVELOPERS_GUIDE.md](docs/DEVELOPERS_GUIDE.md)** - Language reference and usage patterns
