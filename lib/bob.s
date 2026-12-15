@@ -1745,9 +1745,9 @@ PasteBackground:
 ;   fully off when x+bob_w <= 0 or x >= 320 → no-op
 ;   draw_x = max(x, 0); src_px = draw_x - x; vis ends at min(x+bob_w, 320)
 ;
-; PasteBobClipped: word-chunk source window with AMOD/BMOD skip, optional
-; BLTAFWM left sub-word crop when (src_px&15)!=0. Never falls back to
-; unclipped DrawBob outside mode 0.
+; PasteBobClipped: word-chunk source window with AMOD/BMOD skip. Fractional
+; left crops use a descending left shift; right crops mask the outgoing
+; A shifter carry so it cannot wrap into the next plane row.
 ;
 ; Get/PasteBackgroundClipped: word-aligned dense bg window covering the
 ; visible words (+ one shift spill word if draw_x&15 and still on-screen),
@@ -1877,6 +1877,13 @@ BobClippedLoresBgParams:
 ; d0.w = draw_x, d1.w = y, d3.w = blit_chunks
 ; d4.w = AMOD = (full_chunks-blit_chunks)*2, d5.w = height, d6.w = BLTAFWM
 DrawBobClippedLores:
+    move.w  #$FFFF,d7
+    tst.w   d4
+    beq.s   .dbcl_lwm_ok
+    move.w  d0,d2
+    andi.w  #15,d2
+    lsl.w   d2,d7
+.dbcl_lwm_ok:
     move.l  gfx_current_screen_ptr,a2
     mulu    #SCREEN_WIDTH320/8*BITPLANES320,d1
     add.l   d1,a2
@@ -1891,7 +1898,8 @@ DrawBobClippedLores:
     move.l  a0,BLTAPT(a5)
     move.l  a2,BLTDPT(a5)
     move.w  d6,BLTAFWM(a5)
-    move.w  #$FFFF,BLTALWM(a5)
+    move.w  d7,BLTALWM(a5)
+    move.w  #0,BLTADAT(a5)
     or.w    #$09F0,d0
     move.w  d0,BLTCON0(a5)
     move.w  #0,BLTCON1(a5)
@@ -1914,6 +1922,13 @@ DrawBobClippedLores:
 ; a0 = object, a1 = mask (both header-skipped + src_chunk advanced)
 ; d0/d1/d3/d4/d5/d6 as DrawBobClippedLores
 DrawBobWithMaskClippedLores:
+    move.w  #$FFFF,d7
+    tst.w   d4
+    beq.s   .dbmcl_lwm_ok
+    move.w  d0,d2
+    andi.w  #15,d2
+    lsl.w   d2,d7
+.dbmcl_lwm_ok:
     move.l  gfx_current_screen_ptr,a2
     mulu    #SCREEN_WIDTH320/8*BITPLANES320,d1
     add.l   d1,a2
@@ -1930,7 +1945,9 @@ DrawBobWithMaskClippedLores:
     move.l  a2,BLTCPT(a5)
     move.l  a2,BLTDPT(a5)
     move.w  d6,BLTAFWM(a5)
-    move.w  #$FFFF,BLTALWM(a5)
+    move.w  d7,BLTALWM(a5)
+    move.w  #0,BLTADAT(a5)
+    move.w  #0,BLTBDAT(a5)
     move.w  d0,BLTCON1(a5)
     or.w    #$0FCA,d0
     move.w  d0,BLTCON0(a5)
@@ -1949,6 +1966,75 @@ DrawBobWithMaskClippedLores:
     lsl.w   #6,d6
     or.w    d3,d6
     move.w  d6,BLTSIZE(a5)
+    rts
+
+; Fractional left crop. A0/A1 = header-skipped image/mask; A4 = mode.
+; D1 = y, D2 = crop shift (1..15), D3 = visible chunks,
+; D5 = height, D7 = full chunks. Clobbers D0-D7/A0-A3.
+; Descending DMA shifts toward the left, starting at the bottom-right.
+; The last-word mask removes the off-screen high bits AND the carry into
+; the next plane row. B carry is harmless where the shifted A mask is zero.
+DrawBobLeftClippedLores:
+    move.w  d7,d4
+    add.w   d4,d4                   ; full source row bytes
+    mulu    #BITPLANES320,d5         ; interleaved plane rows
+    move.w  d5,d6
+    mulu    d4,d6
+    subq.l  #2,d6
+    adda.l  d6,a0
+    adda.l  d6,a1
+
+    move.l  gfx_current_screen_ptr,a2
+    mulu    #200,d1
+    adda.l  d1,a2
+    move.w  d5,d6
+    subq.w  #1,d6
+    mulu    #40,d6
+    adda.l  d6,a2
+    move.w  d3,d6
+    add.w   d6,d6                   ; visible row bytes
+    subq.w  #2,d6
+    adda.w  d6,a2
+    addq.w  #2,d6
+    sub.w   d6,d4                   ; source modulo
+    moveq   #40,d7
+    sub.w   d6,d7                   ; destination modulo
+    move.w  #$FFFF,d6
+    lsr.w   d2,d6                   ; remove off-left bits / row carry
+    move.w  d2,d0
+    ror.w   #4,d0                   ; shift in control bits 15..12
+
+    WAITBLIT
+
+    move.w  #$FFFF,BLTAFWM(a5)
+    move.w  d6,BLTALWM(a5)
+    move.w  #0,BLTADAT(a5)
+    move.w  #0,BLTBDAT(a5)
+    move.l  a2,BLTDPT(a5)
+    move.w  d4,BLTAMOD(a5)
+    move.w  d7,BLTDMOD(a5)
+    cmpa.l  #0,a4
+    bne.s   .dblcl_masked
+    move.l  a0,BLTAPT(a5)
+    or.w    #$09F0,d0
+    move.w  d0,BLTCON0(a5)
+    move.w  #2,BLTCON1(a5)
+    bra.s   .dblcl_start
+.dblcl_masked:
+    move.l  a1,BLTAPT(a5)
+    move.l  a0,BLTBPT(a5)
+    move.l  a2,BLTCPT(a5)
+    move.w  d4,BLTBMOD(a5)
+    move.w  d7,BLTCMOD(a5)
+    move.w  d0,d6
+    ori.w   #2,d6
+    move.w  d6,BLTCON1(a5)
+    or.w    #$0FCA,d0
+    move.w  d0,BLTCON0(a5)
+.dblcl_start:
+    lsl.w   #6,d5
+    or.w    d3,d5
+    move.w  d5,BLTSIZE(a5)
     rts
 
 ; -----------------------------------------------------------------------------
@@ -1981,6 +2067,10 @@ PasteBobClipped:
     jsr     BobClippedLoresPasteParams
     beq     .pbc_done               ; Z set → no-op
 
+    move.w  d2,d6
+    andi.w  #15,d6
+    bne.s   .pbc_left_shift
+
     ; d0=draw_x d2=src_px d3=blit_chunks d7=full_chunks d5=height
     move.l  (a1),a0                 ; data_ptr
     addq.l  #4,a0                   ; skip header
@@ -1994,13 +2084,7 @@ PasteBobClipped:
     sub.w   d3,d4
     add.w   d4,d4
 
-    ; BLTAFWM = $FFFF >> (src_px&15) when sub-word left crop
     move.w  #$FFFF,d6
-    move.w  d2,d7
-    andi.w  #15,d7
-    beq.s   .pbc_afwm_ok
-    lsr.w   d7,d6
-.pbc_afwm_ok:
     ; reload y (param compute left d1 alone, but DrawBob* clobber path uses it)
     move.l  16(a6),d1
 
@@ -2019,6 +2103,15 @@ PasteBobClipped:
     adda.w  d7,a3
     move.l  a3,a1                   ; A1 = mask for DrawBobWithMaskClippedLores
     jsr     DrawBobWithMaskClippedLores
+    bra.s   .pbc_done
+
+.pbc_left_shift:
+    move.l  (a1),a0
+    move.l  4(a1),a1
+    addq.l  #4,a0
+    addq.l  #4,a1
+    move.w  d6,d2
+    jsr     DrawBobLeftClippedLores
 
 .pbc_done:
     moveq   #0,d0

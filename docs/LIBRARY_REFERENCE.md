@@ -963,8 +963,15 @@ Horizontally clipped BOB helpers for **mode 0** (320×256 lores) only. Same stac
 | Screen W | 320; `bob_w` from handle `+18` |
 | Fully off | `x+bob_w <= 0` or `x >= 320` → no-op |
 | Visible X | `draw_x = max(x,0)`; `src_px = draw_x - x`; visible ends at `min(x+bob_w, 320)` |
-| `PasteBobClipped` | Word-chunk source window; `AMOD`/`BMOD` skip clipped source words; left sub-word crop via `BLTAFWM = $FFFF>>(src_px&15)` when needed; `mode` 0 opaque / 1 masked |
+| `PasteBobClipped` | Word-chunk source window; `AMOD`/`BMOD` skip clipped source words. Fractional left crops use descending DMA with a left shift, not just a first-word mask. Right crops clear outgoing A-shifter carry to prevent stray pixels in the next plane row. `mode` 0 opaque / 1 masked |
 | Clipped background | Only if handle has bg (flag bit0). Word-aligned window at `align_x = draw_x&~15` covering visible words (+ one shift spill word if `draw_x&15` and still on-screen). Dense-packed at `bg_ptr+4`. Identical `(x,y)` for get/paste |
+
+Keep the complete BOB height inside the display (`y >= 0`, `y + height <= 256`);
+these helpers clip horizontally only. Reserve HUD rows in the game's spawn and
+movement bounds. Save and restore backgrounds even during partial edge entry
+and exit, using separate BOB instances and previous coordinates per screen
+buffer. For smooth shifted art, retain the importer's trailing zero data/mask
+word; the paste width remains the descriptor's word count.
 
 ```has
 extern func PasteBobClipped(handle: int, x: int, y: int, mode: int) -> void;

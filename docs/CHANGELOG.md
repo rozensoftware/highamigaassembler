@@ -21,6 +21,12 @@ All notable changes to the HAS (High Assembler) project will be documented in th
 
 ### Fixed
 
+- **Lores clipped BOB edges** (`lib/bob.s`): fractional off-left positions now
+  shift the source correctly with descending DMA. Off-right clipping masks
+  outgoing shifter carry so cropped pixels cannot wrap into the next plane row.
+  Stack ABI and background allocation sizes are unchanged. Pixel-level Musashi
+  regressions cover both edges and clipped background round trips.
+
 - **`ReleaseSystem` copper/DMA before INTENA** (`lib/takeover.s`): restore OS
   `COP1LC`/`COPJMP1` and DMA (`$8200` MASTER) before re-enabling INTENA, then
   `Permit`/`Enable`, then `LoadView`+`WaitTOF`×2. Avoids a VERTB window against
