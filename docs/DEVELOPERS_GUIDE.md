@@ -45,7 +45,7 @@ code main:
 Compile to an Amiga executable (requires vasm/vlink on `PATH`):
 ```bash
 .venv/bin/python3 -m hasc.cli example.has -o out.s --exe out.exe
-# Optional bootable floppy (requires amitools/xdftool):
+# Optional bootable OFS (DOS0) DD floppy + Kick 2+/3.x boot (amitools/xdftool):
 .venv/bin/python3 -m hasc.cli example.has -o out.s --adf disks/example.adf
 ```
 
@@ -1955,7 +1955,8 @@ See [examples/cpu_detection.has](../examples/cpu_detection.has) for a complete e
 # One-shot Amiga hunk executable (requires vasm/vlink on PATH)
 .venv/bin/python3 -m hasc.cli example.has -o out.s --exe out.exe
 
-# Bootable DD ADF (implies --exe; needs amitools/xdftool)
+# Bootable OFS (DOS0) DD ADF + Kick 2+/3.x boot (implies --exe; needs amitools/xdftool)
+# Not NDOS — contrast tools/create_trackio_adf.py (intentional HAST TrackIo disks)
 .venv/bin/python3 -m hasc.cli example.has -o out.s --adf disks/example.adf
 
 # #import asset cache control

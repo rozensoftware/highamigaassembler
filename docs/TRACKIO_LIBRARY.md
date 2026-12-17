@@ -200,3 +200,5 @@ the runtime struct points into it. See
 - Runtime only supports `DF0:` DD geometry (`1760` logical sectors).
 - Container directory is limited to `31` assets.
 - This is a custom loader format, not OFS/FFS filename parsing.
+  TrackIo ADFs from `tools/create_trackio_adf.py` are intentional NDOS/HAST
+  (not AmigaDOS); use `hasc` `--adf` / `create_bootable_adf` for OFS+bootable DOS volumes.

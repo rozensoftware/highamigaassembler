@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Create a custom TrackIo data disk (ADF) for DOS-free runtime loading.
 
+Intentionally NDOS/HAST — not an AmigaDOS OFS volume (contrast hasc
+``create_bootable_adf``, which formats OFS + Kick 2+/3.x boot by default).
+
 Container layout (sector 0, 512 bytes):
 - magic 'HAST' (u32)
 - version (u16 = 1)

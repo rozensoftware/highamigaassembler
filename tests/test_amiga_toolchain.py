@@ -14,9 +14,11 @@ import pytest
 
 from hasc import ast
 from hasc.amiga_toolchain import (
+    ADF_DD_SIZE,
     ToolchainError,
     collect_extern_names,
     collect_extern_names_from_source,
+    create_bootable_adf,
     default_exe_path_for_adf,
     project_root_from,
     resolve_vasm,
@@ -24,6 +26,7 @@ from hasc.amiga_toolchain import (
     resolve_xdftool_cmd,
     select_lib_sources,
     vasm_cpu_flag,
+    verify_bootable_adf,
 )
 from hasc.target import CpuTarget, TargetSpec
 
@@ -222,17 +225,59 @@ def test_cli_adf_bootable_disk(tmp_path: Path, cpu: str) -> None:
     )
     assert result.returncode == 0, result.stderr
     assert out_adf.is_file()
-    # Standard DD ADF size
-    assert out_adf.stat().st_size == 901120
+    # Standard DD ADF size + DOS0 magic + valid Kick bootblock
+    assert out_adf.stat().st_size == ADF_DD_SIZE
     boot_block = out_adf.read_bytes()[:1024]
+    assert boot_block[:4] == b"DOS\x00"
     assert any(boot_block[12:])
     checksum = 0
     for offset in range(0, len(boot_block), 4):
         checksum += int.from_bytes(boot_block[offset:offset + 4], "big")
         checksum = (checksum & 0xFFFFFFFF) + (checksum >> 32)
     assert checksum == 0xFFFFFFFF
-    list_cmd = resolve_xdftool_cmd(python=str(PYTHON)) + [str(out_adf), "list"]
+    verify_bootable_adf(out_adf)
+
+    xdf = resolve_xdftool_cmd(python=str(PYTHON))
+    list_cmd = xdf + [str(out_adf), "list"]
     listed = subprocess.run(list_cmd, capture_output=True, text=True)
     assert listed.returncode == 0, listed.stderr
     assert "startup-sequence" in listed.stdout
     assert "mintest.exe" in listed.stdout
+    # OFS / DOS0 volume (Workbench-mountable, not NDOS)
+    list_out = listed.stdout.lower()
+    assert "dos0" in list_out or "ofs" in list_out
+
+    boot_show = subprocess.run(
+        xdf + [str(out_adf), "boot", "show"],
+        capture_output=True,
+        text=True,
+    )
+    assert boot_show.returncode == 0, boot_show.stderr
+    show = boot_show.stdout.lower()
+    assert "bootable: true" in show
+    assert "dos0" in show or "0x444f5300" in show
+
+
+@requires_adf
+def test_create_bootable_adf_ofs_by_default(tmp_path: Path) -> None:
+    """Direct create_bootable_adf → OFS + modern boot; verify helper rejects NDOS."""
+    exe = tmp_path / "probe.exe"
+    exe.write_bytes(b"PROBE")
+    adf = tmp_path / "probe.adf"
+    create_bootable_adf(adf, exe, volume_name="Probe", python=str(PYTHON))
+    assert adf.stat().st_size == ADF_DD_SIZE
+    assert adf.read_bytes()[:4] == b"DOS\x00"
+    verify_bootable_adf(adf)
+
+    xdf = resolve_xdftool_cmd(python=str(PYTHON))
+    listed = subprocess.run(
+        xdf + [str(adf), "list"], capture_output=True, text=True
+    )
+    assert listed.returncode == 0, listed.stderr
+    assert "DOS0:ofs" in listed.stdout or "dos0" in listed.stdout.lower()
+
+    # Sanity: helper must reject a non-DOS image
+    ndos = tmp_path / "ndos.adf"
+    ndos.write_bytes(b"HAST" + b"\x00" * (ADF_DD_SIZE - 4))
+    with pytest.raises(ToolchainError, match="not an AmigaDOS volume"):
+        verify_bootable_adf(ndos)

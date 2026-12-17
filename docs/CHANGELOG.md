@@ -21,6 +21,11 @@ All notable changes to the HAS (High Assembler) project will be documented in th
 
 ### Fixed
 
+- **`--adf` / `create_bootable_adf`:** always `format <vol> ofs` (explicit DOS0)
+  + `boot install` (Kick 2+/3.x); post-create verify of DD size, `DOS\x00`
+  magic, and bootblock checksum so Workbench never sees NDOS. Optional
+  `dos_type` / `boot_style` kwargs; TrackIo ADFs remain intentional NDOS/HAST.
+
 - **Lores clipped BOB edges** (`lib/bob.s`): fractional off-left positions now
   shift the source correctly with descending DMA. Off-right clipping masks
   outgoing shifter carry so cropped pixels cannot wrap into the next plane row.

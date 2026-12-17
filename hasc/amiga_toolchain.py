@@ -444,18 +444,98 @@ def resolve_xdftool_cmd(python: Optional[str] = None) -> List[str]:
     )
 
 
+# Standard DD floppy image size (80 cyl × 2 heads × 11 sectors × 512).
+ADF_DD_SIZE = 901120
+
+# On-disk OFS (DOS0) magic is ``DOS\x00``; accept ASCII ``DOS0`` as well.
+_ADF_DOS_MAGICS = (b"DOS\x00", b"DOS0")
+
+
+def _amiga_bootblock_checksum(boot_block: bytes) -> int:
+    """Sum of big-endian longs in the 1024-byte bootblock (carry folded)."""
+    checksum = 0
+    for offset in range(0, len(boot_block), 4):
+        checksum += int.from_bytes(boot_block[offset : offset + 4], "big")
+        checksum = (checksum & 0xFFFFFFFF) + (checksum >> 32)
+    return checksum
+
+
+def verify_bootable_adf(adf_path: Union[str, Path]) -> None:
+    """Raise ``ToolchainError`` if *adf_path* is not a DOS+bootable DD image.
+
+    Checks DD size (901120), DOS magic (``DOS\\x00`` / ``DOS0``), non-empty
+    boot code, and a valid Amiga bootblock checksum (sum == ``0xFFFFFFFF``).
+    """
+    path = Path(adf_path)
+    if not path.is_file():
+        raise ToolchainError(f"ADF was not created at {path}")
+
+    size = path.stat().st_size
+    if size != ADF_DD_SIZE:
+        raise ToolchainError(
+            f"ADF {path} has size {size}, expected DD floppy {ADF_DD_SIZE} bytes"
+        )
+
+    data = path.read_bytes()
+    magic = data[:4]
+    if magic not in _ADF_DOS_MAGICS:
+        raise ToolchainError(
+            f"ADF {path} is not an AmigaDOS volume (boot magic {magic!r}; "
+            "expected DOS\\x00 / DOS0). Workbench would show NDOS."
+        )
+
+    boot_block = data[:1024]
+    if not any(boot_block[12:]):
+        raise ToolchainError(
+            f"ADF {path} has a DOS root but no boot code (not bootable)"
+        )
+
+    checksum = _amiga_bootblock_checksum(boot_block)
+    if checksum != 0xFFFFFFFF:
+        raise ToolchainError(
+            f"ADF {path} bootblock checksum invalid "
+            f"(got 0x{checksum:08X}, expected 0xFFFFFFFF)"
+        )
+
+
 def create_bootable_adf(
     adf_path: Union[str, Path],
     exe_path: Union[str, Path],
     *,
     volume_name: Optional[str] = None,
     python: Optional[str] = None,
+    dos_type: str = "ofs",
+    boot_style: str = "install",
 ) -> Path:
-    """Create a bootable ADF with the program and ``S/startup-sequence``."""
+    """Create a DD OFS (DOS0) AmigaDOS volume with Kick 2+/3.x bootblock.
+
+    Formats with explicit classic OFS (``dos_type``, default ``\"ofs\"``) so
+    Workbench mounts the disk (not NDOS), installs a Kick 2.0+/3.x bootblock
+    (``boot_style=\"install\"`` → ``boot install``; use ``\"boot1x\"`` for
+    Kick 1.x), writes the exe at the volume root, and ``S/startup-sequence``.
+
+    Verifies DOS magic, DD size, and bootblock checksum before returning.
+    Contrasts with ``tools/create_trackio_adf.py`` (intentional NDOS/HAST).
+    """
     adf_path = Path(adf_path)
     exe_path = Path(exe_path)
     if not exe_path.is_file():
         raise ToolchainError(f"Executable not found for ADF: {exe_path}")
+
+    dos = (dos_type or "ofs").strip().lower()
+    if not dos:
+        raise ToolchainError("dos_type must be a non-empty xdftool dos type (e.g. ofs)")
+
+    style = (boot_style or "install").strip().lower()
+    if style == "install":
+        boot_args = ["boot", "install"]
+    elif style == "boot1x":
+        boot_args = ["boot", "install", "boot1x"]
+    else:
+        raise ToolchainError(
+            f"Unknown boot_style {boot_style!r}; use 'install' (Kick 2+/3.x) "
+            "or 'boot1x' (Kick 1.x)"
+        )
 
     adf_path.parent.mkdir(parents=True, exist_ok=True)
     if adf_path.exists():
@@ -487,9 +567,9 @@ def create_bootable_adf(
             "+",
             "format",
             vol,
+            dos,
             "+",
-            "boot",
-            "install",
+            *boot_args,
             "+",
             "makedir",
             "S",
@@ -511,6 +591,7 @@ def create_bootable_adf(
 
     if not adf_path.is_file() or adf_path.stat().st_size == 0:
         raise ToolchainError(f"ADF was not created at {adf_path}")
+    verify_bootable_adf(adf_path)
     return adf_path
 
 
