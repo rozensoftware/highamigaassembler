@@ -1,3 +1,4 @@
+import os
 import re
 import dataclasses
 
@@ -38,6 +39,10 @@ class CodeGen:
         self.annotate = bool(annotate) or self.debug
         self.node_lines = node_lines if node_lines is not None else {}
         self.source_lines = source_lines if source_lines is not None else []
+        # Include-aware maps from the parser; fall back to source_lines when absent.
+        self.line_map = list(getattr(module, "line_map", None) or [])
+        self.source_files = dict(getattr(module, "source_files", None) or {})
+        self.source_path = getattr(module, "source_path", None)
         # Sidecar map for --debug: [{line, label}, ...] (first label wins per line).
         self.hasmap_entries: list = []
         self._hasmap_lines_emitted: set = set()
@@ -781,35 +786,65 @@ class CodeGen:
             return ""
         return indent + stripped
 
+    def _mapped_source_location(self, stmt):
+        """Return (path, original_line, expanded_line) for a statement, or None."""
+        expanded = self.node_lines.get(id(stmt))
+        if expanded is None:
+            return None
+        if self.line_map and 1 <= expanded <= len(self.line_map):
+            path, orig = self.line_map[expanded - 1]
+            return path, int(orig), int(expanded)
+        return self.source_path, int(expanded), int(expanded)
+
+    def _source_text_at(self, path, line):
+        lines = None
+        if path and path in self.source_files:
+            lines = self.source_files[path]
+        elif self.source_lines:
+            lines = self.source_lines
+        if lines and 1 <= line <= len(lines):
+            return lines[line - 1].strip()
+        return None
+
     def _emit_source_line_comment(self, stmt, indent=""):
         """--annotate/--debug aid: emit '; L{n}: {source text}' for stmt if a line is known."""
         if not self.annotate:
             return
-        line = self.node_lines.get(id(stmt))
-        if line is None:
+        mapped = self._mapped_source_location(stmt)
+        if mapped is None:
             return
-        text = None
-        if 1 <= line <= len(self.source_lines):
-            text = self.source_lines[line - 1].strip()
-        if text:
-            self.emit(indent + f"; L{line}: {text}")
+        path, line, _expanded = mapped
+        text = self._source_text_at(path, line)
+        main = self.source_path
+        foreign = bool(path and main and path != main and path != "<source>")
+        if foreign:
+            loc = f"{os.path.basename(path)}:{line}"
         else:
-            self.emit(indent + f"; L{line}:")
+            loc = f"L{line}"
+        if text:
+            self.emit(indent + f"; {loc}: {text}")
+        else:
+            self.emit(indent + f"; {loc}:")
 
     def _emit_debug_line_label(self, stmt, indent=""):
-        """--debug: emit stable ``__has_L{n}:`` once per source line and record hasmap."""
+        """--debug: emit stable ``__has_L{n}:`` once per expanded source line and record hasmap."""
         if not self.debug:
             return
-        line = self.node_lines.get(id(stmt))
-        if line is None:
+        mapped = self._mapped_source_location(stmt)
+        if mapped is None:
             return
-        if line in self._hasmap_lines_emitted:
+        path, line, expanded = mapped
+        if expanded in self._hasmap_lines_emitted:
             return
-        self._hasmap_lines_emitted.add(line)
-        label = f"__has_L{line}"
+        self._hasmap_lines_emitted.add(expanded)
+        # Keep labels unique across #include expansion; hasmap.line is the original line.
+        label = f"__has_L{expanded}"
         # Labels are column-0 so vasm listing / symbol tables pick them up cleanly.
         self.emit(f"{label}:")
-        self.hasmap_entries.append({"line": int(line), "label": label})
+        entry = {"line": int(line), "label": label}
+        if path:
+            entry["file"] = os.path.basename(path) if path != "<source>" else path
+        self.hasmap_entries.append(entry)
 
     def _global_debug_entry(self, var) -> dict:
         """Build a hasmap globals[] entry for a data/bss variable."""
@@ -1501,7 +1536,7 @@ class CodeGen:
                         struct_name = ptr_operand
                         base_is_pointer = True
                 if not sinfo or field not in sinfo['fields']:
-                    return [f"    ; unknown struct array/member {name}.{field}", f"    move.l #0,{reg_left}"]
+                    self._fail(f"Unknown struct array/member '{name}.{field}'")
                 fs = sinfo['fields'][field]
                 stride = sinfo['size']
                 suffix = { 'b': '.b', 'w': '.w', 'l': '.l' }.get(fs['size_suffix'], '.l')
@@ -1524,7 +1559,7 @@ class CodeGen:
                 ))
                 return code
             else:
-                return [f"    ; unsupported member access base: {base}", f"    move.l #0,{reg_left}"]
+                self._fail(f"Unsupported member access base: {base}")
         if isinstance(expr, ast.ArrayAccess):
             # Array element access: arr[i] or matrix[row][col]
             code = []
@@ -1560,16 +1595,15 @@ class CodeGen:
                             elem['signed'],
                         ))
                     else:
-                        # Multi-dimensional indexing through pointer (not common, but handle it)
-                        code.append(f"    ; multidimensional pointer indexing not yet supported")
-                        code.append(f"    move.l #0,{reg_left}")
+                        self._fail(
+                            f"Multidimensional indexing through pointer '{name}' is not supported"
+                        )
 
                     return code
                 else:
-                    # Local array (not yet supported - would need to allocate on stack)
-                    code.append(f"    ; local arrays not yet supported: {name}")
-                    code.append(f"    move.l #0,{reg_left}")
-                    return code
+                    self._fail(
+                        f"Cannot index local '{name}': local arrays are not supported"
+                    )
 
             param_obj = next((p for p in params if p.name == name), None)
             if param_obj and param_obj.ptype and param_obj.ptype.endswith('*'):
@@ -1600,6 +1634,9 @@ class CodeGen:
                         elem['bytes'],
                         elem['signed'],
                     )
+                self._fail(
+                    f"Multidimensional indexing through pointer '{name}' is not supported"
+                )
 
             # Global array or pointer access
             if len(expr.indices) == 1:
@@ -1710,8 +1747,9 @@ class CodeGen:
                     else:
                         self._fail(f"Cannot determine column count for 2D array '{name}'; declare with explicit dimensions like 'int[3][5]' or use 1D arrays")
             else:
-                code.append(f"    ; arrays with >2 dimensions not supported")
-                code.append(f"    move.l #0,{reg_left}")
+                self._fail(
+                    f"Arrays with more than 2 dimensions are not supported ('{name}')"
+                )
 
             return code
         if isinstance(expr, ast.VarRef):
@@ -1815,7 +1853,7 @@ class CodeGen:
                         else:
                             return [f"    move.l {off}(a6),{reg_left}"]
                     else:
-                        return [f"    ; parameter {name} not found in stack_params", f"    move.l #0,{reg_left}"]
+                        self._fail(f"Parameter '{name}' not found in stack_params")
 
             # Check globals (moved outside param_obj block so globals are checked even if not a parameter)
             if name in self.globals:
@@ -2348,9 +2386,9 @@ class CodeGen:
 
                         return code
                     else:
-                        code.append(f"    ; arrays with >2 dimensions not supported")
-                        code.append(f"    move.l #0,{reg_left}")
-                        return code
+                        self._fail(
+                            f"Arrays with more than 2 dimensions are not supported ('{name}')"
+                        )
 
                 elif isinstance(expr.operand, ast.VarRef):
                     name = expr.operand.name
@@ -2807,7 +2845,7 @@ class CodeGen:
             if reg_left != dest_reg:
                 code.append(f"    move.l {dest_reg},{reg_left}")
             return code
-        return [f"    ; expr not supported: {expr}", f"    move.l #0,{reg_left}"]
+        self._fail(f"Unsupported expression: {expr}")
 
     def _is_simple_call_arg(self, expr) -> bool:
         """True if evaluating expr touches only its own destination register (a
@@ -3716,7 +3754,7 @@ class CodeGen:
                                 struct_name = ptr_operand
                                 base_is_pointer = True
                         if not sinfo or field not in sinfo['fields']:
-                            self.emit(indent + f"; unknown struct array/member {name}.{field}")
+                            self._fail(f"Unknown struct array/member '{name}.{field}'")
                         else:
                             fs = sinfo['fields'][field]
                             stride = sinfo['size']
@@ -3743,7 +3781,7 @@ class CodeGen:
                             for line in store_code:
                                 self.emit(indent + line.strip() if line.startswith("    ") else indent + line)
                     else:
-                        self.emit(indent + f"; unsupported member assign base: {base}")
+                        self._fail(f"Unsupported member assignment base: {base}")
                 elif isinstance(target, ast.ArrayAccess):
                     name = target.name
                     self.emit(indent + f"; {name}[...] = {expr_comment}")
@@ -3771,9 +3809,23 @@ class CodeGen:
                             shift_amount = 2
                     size_suffix = {1: '.b', 2: '.w', 4: '.l'}.get(elem_bytes, '.l')
 
+                    pointer_operand, pointee = self._resolve_pointer_operand(
+                        name, params, locals_info, frame_reg)
+                    if pointer_operand is not None and len(target.indices) != 1:
+                        self._fail(
+                            f"Multidimensional indexing through pointer '{name}' is not supported"
+                        )
+                    local_info = next((l for l in locals_info if l[0] == name), None)
+                    if (
+                        local_info
+                        and not (local_info[1] and str(local_info[1]).endswith('*'))
+                        and pointer_operand is None
+                    ):
+                        self._fail(
+                            f"Cannot index local '{name}': local arrays are not supported"
+                        )
+
                     if len(target.indices) == 1:
-                        pointer_operand, pointee = self._resolve_pointer_operand(
-                            name, params, locals_info, frame_reg)
                         if pointer_operand is not None:
                             elem = self._pointer_elem_info(pointee)
                             if elem['struct']:
@@ -3820,7 +3872,9 @@ class CodeGen:
                         for line in store_code:
                             self.emit(indent + line.strip() if line.startswith("    ") else indent + line)
                     else:
-                        self.emit(indent + f"; arrays with >2 dimensions not supported for stores")
+                        self._fail(
+                            f"Arrays with more than 2 dimensions are not supported for stores ('{name}')"
+                        )
                 else:
                     # Scalar variable assignment
                     target_name = target.name if isinstance(target, ast.VarRef) else target
@@ -4605,16 +4659,13 @@ class CodeGen:
         return codegen_utils.emit_add_immediate(indent, reg, value)
 
     def _choose_frame_register(self):
-        """Choose a callee-save register for frame pointer (a3-a5).
-        Returns the first available register that isn't locked.
-        Falls back to a6 if all are locked (shouldn't happen in practice).
+        """Choose a frame pointer: a4 when unlocked, otherwise a6.
+
+        Only a4 has prologue/epilogue save-restore. a5 is the CUSTOM ABI
+        register and must not become a frame pointer.
         """
-        # Callee-save address registers (in order of preference)
-        candidates = ['a4', 'a3', 'a5']
-        for reg in candidates:
-            if reg not in self.locked_regs:
-                return reg
-        # Should never reach here, but fallback to a6
+        if 'a4' not in self.locked_regs:
+            return 'a4'
         return 'a6'
 
     def _frame_offset(self, offset, frame_reg="a6"):

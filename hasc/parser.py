@@ -204,6 +204,13 @@ COMMENT: /\/\/[^\n]*/
 """
 
 
+class ArrayDims(list):
+    """Distinct wrapper for ``array_dims`` so transformers can tell dimensions
+    from a ``data_value_list``. Lark ``Token`` is a ``str`` subclass, so a bare
+    list of names would otherwise be indistinguishable from a one-value init.
+    """
+
+
 class ASTBuilder(Transformer):
     def __init__(self):
         self.print_debug = False
@@ -526,10 +533,11 @@ class ASTBuilder(Transformer):
                 size_suffix = size_str[1]  # Extract 'b', 'w', or 'l'
             idx += 1
         
-        # Check for array dimensions
-        if idx < len(items) and isinstance(items[idx], list) and items[idx] and isinstance(items[idx][0], int):
+        # Check for array dimensions (ArrayDims, not a bare list: named consts
+        # such as MAX are strings, and a one-element initializer is also a list).
+        if idx < len(items) and isinstance(items[idx], ArrayDims):
             is_array = True
-            dimensions = items[idx]  # list of dimension sizes
+            dimensions = list(items[idx])
             idx += 1
         
         # Get value or values (now always a list from data_value_list)
@@ -597,7 +605,7 @@ class ASTBuilder(Transformer):
                     result.append(val)
                 else:
                     result.append(self._parse_number(val))
-        return result
+        return ArrayDims(result)
 
     def data_init_list(self, items):
         # data_init_list: NUMBER ("," NUMBER)*
@@ -616,9 +624,9 @@ class ASTBuilder(Transformer):
             if size_str.startswith('.'):
                 size_suffix = size_str[1]
             idx += 1
-        if len(items) > idx and isinstance(items[idx], list):
+        if len(items) > idx and isinstance(items[idx], ArrayDims):
             is_array = True
-            dimensions = items[idx]
+            dimensions = list(items[idx])
         return ast.GlobalVarDecl(
             name=name,
             value=0,
@@ -644,14 +652,10 @@ class ASTBuilder(Transformer):
         values = None
         value = None
 
-        # NOTE: array_dims and data_value_list are both plain Python lists here, and
-        # lark's Token is a str subclass, so checking for "(int, str)" would wrongly
-        # match a data_value_list of NUMBER tokens too. Match data_var's own convention
-        # (isinstance(..., int) only) to disambiguate - named-const array dims aren't
-        # supported for this form either, same pre-existing limitation as data_var.
-        if idx < len(items) and isinstance(items[idx], list) and items[idx] and isinstance(items[idx][0], int):
+        # array_dims is an ArrayDims wrapper, distinct from data_value_list.
+        if idx < len(items) and isinstance(items[idx], ArrayDims):
             is_array = True
-            dimensions = items[idx]
+            dimensions = list(items[idx])
             idx += 1
 
         if idx < len(items):
@@ -700,9 +704,9 @@ class ASTBuilder(Transformer):
         is_array = False
         dimensions = None
         idx = 2
-        if len(items) > idx and isinstance(items[idx], list):
+        if len(items) > idx and isinstance(items[idx], ArrayDims):
             is_array = True
-            dimensions = items[idx]
+            dimensions = list(items[idx])
         return ast.GlobalVarDecl(
             name=name,
             value=0,
@@ -743,15 +747,10 @@ class ASTBuilder(Transformer):
         idx = 1
         dimensions = None
         is_array = False
-        # Check if next item is array_dims (list of ints or names like MAX_BULLETS)
-        # Don't check if first element is int - it could be a named const
-        if idx < len(items) and isinstance(items[idx], list) and items[idx]:
-            # Verify this looks like array dims: list of ints or strings
-            first_item = items[idx][0]
-            if isinstance(first_item, (int, str)):
-                dimensions = items[idx]
-                is_array = True
-                idx += 1
+        if idx < len(items) and isinstance(items[idx], ArrayDims):
+            dimensions = list(items[idx])
+            is_array = True
+            idx += 1
         fields = items[idx] if idx < len(items) else []
         idx += 1
         init_values = None
@@ -764,15 +763,10 @@ class ASTBuilder(Transformer):
         idx = 1
         dimensions = None
         is_array = False
-        # Check if next item is array_dims (list of ints or names like MAX_BULLETS)
-        # Don't check if first element is int - it could be a named const
-        if idx < len(items) and isinstance(items[idx], list) and items[idx]:
-            # Verify this looks like array dims: list of ints or strings
-            first_item = items[idx][0]
-            if isinstance(first_item, (int, str)):
-                dimensions = items[idx]
-                is_array = True
-                idx += 1
+        if idx < len(items) and isinstance(items[idx], ArrayDims):
+            dimensions = list(items[idx])
+            is_array = True
+            idx += 1
         fields = items[idx] if idx < len(items) else []
         return ast.StructVarDecl(name=name, fields=fields, dimensions=dimensions, init_values=None, is_array=is_array, is_bss=True)
 
@@ -799,7 +793,7 @@ class ASTBuilder(Transformer):
             if size_str.startswith('.'):
                 size = size_str[1]
             idx += 1
-        dimensions = items[idx] if len(items) > idx and isinstance(items[idx], list) else None
+        dimensions = list(items[idx]) if len(items) > idx and isinstance(items[idx], ArrayDims) else None
         return ast.GlobalVarDecl(
             name=name,
             value=None,
@@ -815,7 +809,7 @@ class ASTBuilder(Transformer):
         name = self._val(items[0])
         type_name = self._val(items[1])
         size_suffix = ast.size_suffix(ast.type_size(type_name))[1:]
-        dimensions = items[2] if len(items) > 2 and isinstance(items[2], list) else None
+        dimensions = list(items[2]) if len(items) > 2 and isinstance(items[2], ArrayDims) else None
         return ast.GlobalVarDecl(
             name=name,
             value=None,
@@ -1386,6 +1380,7 @@ def parse(
     base_dir: str = None,
     asset_outdir: str = None,
     force_assets: bool = False,
+    source_path: str = None,
 ) -> ast.Module:
     import re
     import os
@@ -1526,19 +1521,39 @@ def parse(
         current_dir: str,
         const_values: dict,
         include_stack: list,
+        current_path: str,
+        source_files: dict,
     ):
-        """Return (preprocessed_text, list[ast.AssetImport])."""
+        """Return (preprocessed_text, list[ast.AssetImport], line_map).
+
+        ``line_map[i]`` is ``(path, original_line)`` for expanded line ``i+1``.
+        """
         const_re = re.compile(r"^\s*const\s+([A-Za-z_]\w*)\s*=\s*(.+?)\s*;?\s*$")
         ident_re = re.compile(r"^[A-Za-z_]\w*$")
         include_re = re.compile(r'^\s*#include\s+"([^\"]+)"\s*;?\s*$')
         import_re = re.compile(r'^\s*#import\b')
         lines = text_in.splitlines(keepends=True)
+        source_files[current_path] = text_in.splitlines()
         output = []
+        line_map = []
         imports = []
         cond_stack = []
         active = True
+        current_orig_line = 1
+
+        def _emit_mapped(chunk: str):
+            output.append(chunk)
+            if not chunk:
+                return
+            n = len(chunk.splitlines())
+            if n == 0:
+                n = 1
+            for _ in range(n):
+                line_map.append((current_path, current_orig_line))
+
 
         for line_no, raw_line in enumerate(lines, start=1):
+            current_orig_line = line_no
             no_comment = raw_line.split('//', 1)[0]
             stripped = no_comment.strip()
 
@@ -1569,7 +1584,7 @@ def parse(
                     }
                 )
                 active = active and condition
-                output.append(_blank_for_line(raw_line))
+                _emit_mapped(_blank_for_line(raw_line))
                 continue
 
             m_if_cmp = re.match(r"^#if\b(.*)$", stripped)
@@ -1608,7 +1623,7 @@ def parse(
                         }
                     )
                     active = active and False
-                    output.append(_blank_for_line(raw_line))
+                    _emit_mapped(_blank_for_line(raw_line))
                     continue
                 if name not in const_values:
                     raise SyntaxError(
@@ -1639,7 +1654,7 @@ def parse(
                     }
                 )
                 active = active and condition
-                output.append(_blank_for_line(raw_line))
+                _emit_mapped(_blank_for_line(raw_line))
                 continue
 
             m_else = re.match(r"^#else\s*;?\s*$", stripped)
@@ -1655,7 +1670,7 @@ def parse(
                     )
                 frame['else_seen'] = True
                 active = frame['parent_active'] and (not frame['condition'])
-                output.append(_blank_for_line(raw_line))
+                _emit_mapped(_blank_for_line(raw_line))
                 continue
 
             m_endif = re.match(r"^#endif\s*;?\s*$", stripped)
@@ -1666,13 +1681,13 @@ def parse(
                     )
                 frame = cond_stack.pop()
                 active = frame['parent_active']
-                output.append(_blank_for_line(raw_line))
+                _emit_mapped(_blank_for_line(raw_line))
                 continue
 
             m_include = include_re.match(stripped)
             if m_include:
                 if not active:
-                    output.append(_blank_for_line(raw_line))
+                    _emit_mapped(_blank_for_line(raw_line))
                     continue
                 inc_path_raw = m_include.group(1)
                 if os.path.isabs(inc_path_raw):
@@ -1689,19 +1704,22 @@ def parse(
                 except IOError as e:
                     raise SyntaxError(f"#include: failed to read {inc_path}: {e}")
 
-                inc_text_out, inc_imports = _preprocess_source(
+                inc_text_out, inc_imports, inc_map = _preprocess_source(
                     inc_text,
                     os.path.dirname(inc_path),
                     const_values,
                     include_stack + [inc_path],
+                    inc_path,
+                    source_files,
                 )
                 output.append(inc_text_out)
+                line_map.extend(inc_map)
                 imports.extend(inc_imports)
                 continue
 
             if import_re.match(stripped):
                 if not active:
-                    output.append(_blank_for_line(raw_line))
+                    _emit_mapped(_blank_for_line(raw_line))
                     continue
                 try:
                     kind, path_raw, label, options = asset_import_mod.parse_import_line(
@@ -1732,7 +1750,7 @@ def parse(
                     )
                 )
                 # Keep line numbers stable: blank the directive line.
-                output.append(_blank_for_line(raw_line))
+                _emit_mapped(_blank_for_line(raw_line))
                 continue
 
             if active:
@@ -1746,9 +1764,9 @@ def parse(
                         # Keep preprocessing permissive so parser/transformer continue to
                         # report canonical constant-expression diagnostics.
                         pass
-                output.append(raw_line)
+                _emit_mapped(raw_line)
             else:
-                output.append(_blank_for_line(raw_line))
+                _emit_mapped(_blank_for_line(raw_line))
 
         if cond_stack:
             frame = cond_stack[-1]
@@ -1757,12 +1775,16 @@ def parse(
                 f"'#{frame['kind']} {frame['name']}' opened at line {frame['line_opened']} (missing '#endif')"
             )
 
-        return ''.join(output), imports
+        return ''.join(output), imports, line_map
 
     # Preprocess #ifdef/#ifndef/#if/#else/#endif, #include, and #import together so
     # directives inside inactive branches are not expanded.
     root_dir = base_dir if base_dir else os.getcwd()
-    text, asset_imports = _preprocess_source(text, root_dir, {}, [])
+    main_path = os.path.abspath(source_path) if source_path else "<source>"
+    source_files = {}
+    text, asset_imports, line_map = _preprocess_source(
+        text, root_dir, {}, [], main_path, source_files
+    )
     # Targeted preprocessing:
     # Extract `asm { ... }` blocks (preserving their content including newlines)
     # and replace them with a placeholder token that Lark can lex as ASM_BLOCK.
@@ -1969,6 +1991,9 @@ def parse(
         raise
     module.node_lines = builder.node_lines
     module.asset_imports = list(asset_imports)
+    module.line_map = list(line_map)
+    module.source_files = dict(source_files)
+    module.source_path = main_path
     
     # Step 3: Restore extracted blocks
     # Helper to restore placeholders in various node types

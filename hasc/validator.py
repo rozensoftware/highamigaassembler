@@ -17,6 +17,12 @@ class Validator:
         self.constants = {}  # Store const declarations for substitution
         self.globals = set()  # Global symbols from data/bss sections
         self.non_indexable_buffers = set()  # bss 'name: COUNT' globals - raw storage, not real arrays
+        # Indexing metadata (validation must not mutate AST).
+        self.array_ranks = {}  # name -> declared/inferred rank (0 = non-array struct)
+        self.pointer_globals = set()  # typed pointer globals
+        self.untyped_indexable_globals = set()  # long/pointer-buffer globals, 1D byte-pointer indexing
+        self.scalar_globals = set()  # declared scalars that must not be indexed
+        self.extern_var_types = {}  # extern var name -> declared type
         self.extern_vars = set()  # External variables (extern var)
         self.extern_funcs = {}  # External functions: {name: [params]} where params is list of Param objects
         self.proc_funcs = {}  # Local procedures: {name: [params]}
@@ -87,12 +93,15 @@ class Validator:
                                 )
                         
                         self.globals.add(var.name)
+                        if isinstance(var, ast.GlobalVarDecl):
+                            self._register_global_index_info(var, section='data')
                     if isinstance(var, ast.StructVarDecl):
                         self._validate_struct_fields(var)
                         # Expose struct-derived constants: name__size, name__stride
                         struct_size, _ = self._struct_size_and_offsets(var)
                         self.constants[f"{var.name}__size"] = struct_size
                         self.constants[f"{var.name}__stride"] = struct_size
+                        self._register_struct_index_info(var)
             elif isinstance(item, ast.BssSection):
                 for var in item.variables:
                     if isinstance(var, ast.ConstDecl):
@@ -127,6 +136,7 @@ class Validator:
                                 self.non_indexable_buffers.add(var.name)
 
                             self.globals.add(var.name)
+                            self._register_global_index_info(var, section='bss')
                         elif isinstance(var, ast.StructVarDecl):
                             self._validate_struct_fields(var)
                             self.globals.add(var.name)
@@ -134,12 +144,14 @@ class Validator:
                             struct_size, _ = self._struct_size_and_offsets(var)
                             self.constants[f"{var.name}__size"] = struct_size
                             self.constants[f"{var.name}__stride"] = struct_size
+                            self._register_struct_index_info(var)
             elif isinstance(item, ast.CodeSection):
                 # Collect extern vars and funcs from code section
                 for code_item in item.items:
                     if isinstance(code_item, ast.ExternDecl):
                         if code_item.kind == 'var':
                             self.extern_vars.add(code_item.name)
+                            self._register_extern_var_type(code_item)
                         elif code_item.kind == 'func':
                             # Store extern func signature (params list)
                             # signature is dict: {'params': [...], 'rettype': ...}
@@ -166,6 +178,7 @@ class Validator:
                 # Allow extern declarations at module level (header-style includes)
                 if item.kind == 'var':
                     self.extern_vars.add(item.name)
+                    self._register_extern_var_type(item)
                 elif item.kind == 'func':
                     sig = item.signature
                     if isinstance(sig, dict) and 'params' in sig:
@@ -209,6 +222,8 @@ class Validator:
                         sound_id += 1
                 else:
                     self.globals.add(sym)
+                    # Imported asset labels are addressable storage.
+                    self.untyped_indexable_globals.add(sym)
         
         # Second pass: validate procedure bodies
         for item in self.module.items:
@@ -549,7 +564,7 @@ class Validator:
                 symbols_with_globals[e] = 'extern_var'
         
         # Validate statements and check PUSH/POP balance
-        self._validate_stmts(proc.body, symbols_with_globals, proc, push_stack)
+        self._validate_stmts(proc.body, symbols_with_globals, proc, push_stack, loop_depth=0)
         
         # Check that all PUSHes have matching POPs
         if push_stack:
@@ -557,7 +572,7 @@ class Validator:
                 f"In proc '{proc.name}': {len(push_stack)} PUSH(es) without matching POP(s)"
             )
     
-    def _validate_stmts(self, stmts, symbols, proc, push_stack):
+    def _validate_stmts(self, stmts, symbols, proc, push_stack, loop_depth=0):
         """Validate a list of statements and track PUSH/POP balance."""
         from lark import Tree
         def _as_list(possible_list):
@@ -578,39 +593,39 @@ class Validator:
                 continue
             if isinstance(stmt, ast.If):
                 self._validate_expr(stmt.cond, symbols, proc)
-                self._validate_stmts(stmt.then_body, symbols, proc, push_stack.copy())
+                self._validate_stmts(stmt.then_body, symbols, proc, push_stack.copy(), loop_depth)
                 if stmt.else_body:
-                    self._validate_stmts(stmt.else_body, symbols, proc, push_stack.copy())
+                    self._validate_stmts(stmt.else_body, symbols, proc, push_stack.copy(), loop_depth)
                 continue
             if isinstance(stmt, ast.While):
                 self._validate_expr(stmt.cond, symbols, proc)
-                self._validate_stmts(stmt.body, symbols, proc, push_stack.copy())
+                self._validate_stmts(stmt.body, symbols, proc, push_stack.copy(), loop_depth + 1)
                 continue
             if isinstance(stmt, ast.DoWhile):
-                self._validate_stmts(stmt.body, symbols, proc, push_stack.copy())
+                self._validate_stmts(stmt.body, symbols, proc, push_stack.copy(), loop_depth + 1)
                 self._validate_expr(stmt.cond, symbols, proc)
                 continue
             if isinstance(stmt, ast.ForLoop):
                 self._validate_expr(stmt.start, symbols, proc)
                 self._validate_expr(stmt.end, symbols, proc)
                 self._validate_expr(stmt.step, symbols, proc)
-                self._validate_stmts(stmt.body, symbols, proc, push_stack.copy())
+                self._validate_stmts(stmt.body, symbols, proc, push_stack.copy(), loop_depth + 1)
                 continue
             if isinstance(stmt, ast.RepeatLoop):
                 self._validate_expr(stmt.count, symbols, proc)
-                self._validate_stmts(stmt.body, symbols, proc, push_stack.copy())
+                self._validate_stmts(stmt.body, symbols, proc, push_stack.copy(), loop_depth + 1)
                 continue
             if isinstance(stmt, ast.CountdownLoop):
                 self._validate_expr(stmt.count, symbols, proc)
                 self._validate_countdown_until(stmt.until_cond, symbols, proc)
-                self._validate_stmts(stmt.body, symbols, proc, push_stack.copy())
+                self._validate_stmts(stmt.body, symbols, proc, push_stack.copy(), loop_depth + 1)
                 continue
             if isinstance(stmt, ast.Loop):
-                self._validate_stmts(stmt.body, symbols, proc, push_stack.copy())
+                self._validate_stmts(stmt.body, symbols, proc, push_stack.copy(), loop_depth + 1)
                 continue
 
             # Fall-through: validate individual statement semantics
-            self._validate_stmt(stmt, symbols, proc)
+            self._validate_stmt(stmt, symbols, proc, loop_depth)
 
     def _normalized_rettype(self, proc):
         """Normalize a procedure return type to lowercase text, or None if unknown."""
@@ -644,8 +659,22 @@ class Validator:
         text = str(raw).strip().lower()
         return text or None
 
-    def _validate_stmt(self, stmt, symbols, proc):
+    def _validate_stmt(self, stmt, symbols, proc, loop_depth=0):
         """Validate a statement."""
+        if isinstance(stmt, ast.Break):
+            if loop_depth <= 0:
+                self.errors.append(
+                    f"In proc '{proc.name}': break statement outside of loop"
+                )
+            return
+
+        if isinstance(stmt, ast.Continue):
+            if loop_depth <= 0:
+                self.errors.append(
+                    f"In proc '{proc.name}': continue statement outside of loop"
+                )
+            return
+
         if isinstance(stmt, ast.VarDecl):
             # Check if initialization expression is valid
             if stmt.init_expr:
@@ -660,7 +689,7 @@ class Validator:
                     self.errors.append(
                         f"In proc '{proc.name}': Undefined array '{arr_name}'"
                     )
-                self._check_indexable(arr_name, symbols, proc)
+                self._check_indexable(arr_name, symbols, proc, stmt.target.indices)
                 # Validate index expressions
                 for idx_expr in stmt.target.indices:
                     self._validate_expr(idx_expr, symbols, proc)
@@ -678,7 +707,7 @@ class Validator:
                         self.errors.append(
                             f"In proc '{proc.name}': Undefined struct array '{arr_name}'"
                         )
-                    self._check_indexable(arr_name, symbols, proc)
+                    self._check_indexable(arr_name, symbols, proc, base.indices)
                     for idx_expr in base.indices:
                         self._validate_expr(idx_expr, symbols, proc)
                 elif isinstance(base, ast.UnaryOp) and base.op == '*':
@@ -719,24 +748,24 @@ class Validator:
         elif isinstance(stmt, ast.If):
             self._validate_expr(stmt.cond, symbols, proc)
             for s in stmt.then_body:
-                self._validate_stmt(s, symbols, proc)
+                self._validate_stmt(s, symbols, proc, loop_depth)
             if stmt.else_body:
                 for s in stmt.else_body:
-                    self._validate_stmt(s, symbols, proc)
+                    self._validate_stmt(s, symbols, proc, loop_depth)
         
         elif isinstance(stmt, ast.While):
             self._validate_expr(stmt.cond, symbols, proc)
             for s in stmt.body:
-                self._validate_stmt(s, symbols, proc)
+                self._validate_stmt(s, symbols, proc, loop_depth + 1)
         
         elif isinstance(stmt, ast.DoWhile):
             for s in stmt.body:
-                self._validate_stmt(s, symbols, proc)
+                self._validate_stmt(s, symbols, proc, loop_depth + 1)
             self._validate_expr(stmt.cond, symbols, proc)
         
         elif isinstance(stmt, ast.Loop):
             for s in stmt.body:
-                self._validate_stmt(s, symbols, proc)
+                self._validate_stmt(s, symbols, proc, loop_depth + 1)
         
         elif isinstance(stmt, ast.ExprStmt):
             self._validate_expr(stmt.expr, symbols, proc)
@@ -820,9 +849,58 @@ class Validator:
                 f"was never declared with 'interrupt NAME({index}) -> void {{ ... }}'"
             )
     
-    def _check_indexable(self, name, symbols, proc):
-        """Reject p[i] on a 'void*': the element size is undefined, so any stride
-        the code generator picked would be an arbitrary guess."""
+    def _register_extern_var_type(self, decl):
+        """Record an extern var type so indexing can distinguish pointers from scalars."""
+        sig = decl.signature
+        type_name = None
+        if isinstance(sig, dict):
+            type_name = sig.get('type') or sig.get('ptype')
+        elif isinstance(sig, str):
+            type_name = sig
+        if type_name:
+            self.extern_var_types[decl.name] = str(type_name)
+
+    def _register_struct_index_info(self, var):
+        """Record struct-array rank. A non-array struct is not indexable."""
+        if var.is_array and var.dimensions:
+            self.array_ranks[var.name] = len(var.dimensions)
+        else:
+            self.scalar_globals.add(var.name)
+
+    def _register_global_index_info(self, var, section='data'):
+        """Classify a data/bss global for later index-rank checks.
+
+        BSS ``name.l: 1`` stays 1D-indexable: HAS historically lowers that form
+        as an untyped byte pointer (``map_data[i]``). Data-section scalars and
+        byte/word BSS scalars must not be indexed.
+        """
+        type_name = getattr(var, 'type_name', None)
+        if type_name and ast.is_pointer(type_name):
+            self.pointer_globals.add(var.name)
+            return
+        if var.is_array:
+            rank = len(var.dimensions) if var.dimensions else 1
+            self.array_ranks[var.name] = rank
+            return
+        suffix = var.size_suffix or 'l'
+        if type_name:
+            size = ast.type_size(type_name)
+        else:
+            size = {'b': 1, 'w': 2, 'l': 4}.get(suffix, 4)
+        if section == 'bss' and size == 4:
+            self.untyped_indexable_globals.add(var.name)
+        else:
+            self.scalar_globals.add(var.name)
+
+    def _is_pointer_type(self, type_name):
+        if not type_name:
+            return False
+        compact = str(type_name).replace(' ', '')
+        return ast.is_pointer(compact) or compact.endswith('*')
+
+    def _check_indexable(self, name, symbols, proc, indices=None):
+        """Reject unsupported indexing: void*, raw BSS, scalars, rank mismatch,
+        more than two indices, and multi-index through a pointer."""
         declared = symbols.get(name)
         if declared and declared.replace(' ', '') == 'void*':
             self.errors.append(
@@ -837,6 +915,74 @@ class Validator:
                 f"storage but is not a real array (indexing it would read whatever bytes "
                 f"live there as a pointer). Declare it as '{name}.suffix[COUNT]' (bracket-dims "
                 f"form) for direct element indexing instead."
+            )
+
+        n_indices = len(indices) if indices is not None else 1
+        if n_indices > 2:
+            self.errors.append(
+                f"In proc '{proc.name}': Array '{name}' uses {n_indices} indices; "
+                "HAS supports at most 2 dimensions"
+            )
+
+        # Locals and parameters shadow globals.
+        if declared and declared not in ('global', 'extern_var'):
+            if self._is_pointer_type(declared):
+                if n_indices != 1:
+                    self.errors.append(
+                        f"In proc '{proc.name}': Multidimensional indexing through pointer "
+                        f"'{name}' is not supported"
+                    )
+                return
+            self.errors.append(
+                f"In proc '{proc.name}': Cannot index scalar local '{name}'"
+            )
+            return
+
+        if name in self.array_ranks:
+            rank = self.array_ranks[name]
+            if rank > 2:
+                self.errors.append(
+                    f"In proc '{proc.name}': Array '{name}' has {rank} dimensions; "
+                    "HAS supports at most 2 dimensions"
+                )
+            elif n_indices != rank:
+                self.errors.append(
+                    f"In proc '{proc.name}': Array '{name}' has rank {rank} but is indexed "
+                    f"with {n_indices} index(es)"
+                )
+            return
+
+        if name in self.pointer_globals:
+            if n_indices != 1:
+                self.errors.append(
+                    f"In proc '{proc.name}': Multidimensional indexing through pointer "
+                    f"'{name}' is not supported"
+                )
+            return
+
+        extern_type = self.extern_var_types.get(name)
+        if declared == 'extern_var' or name in self.extern_vars:
+            if extern_type and not self._is_pointer_type(extern_type):
+                self.errors.append(
+                    f"In proc '{proc.name}': Cannot index scalar global '{name}'"
+                )
+            elif n_indices != 1:
+                self.errors.append(
+                    f"In proc '{proc.name}': Multidimensional indexing through pointer "
+                    f"'{name}' is not supported"
+                )
+            return
+
+        if name in self.untyped_indexable_globals:
+            if n_indices != 1:
+                self.errors.append(
+                    f"In proc '{proc.name}': '{name}' is not a multidimensional array"
+                )
+            return
+
+        if name in self.scalar_globals or name in self.globals:
+            self.errors.append(
+                f"In proc '{proc.name}': Cannot index scalar global '{name}'"
             )
 
     def _validate_countdown_until(self, cond, symbols, proc):
@@ -867,8 +1013,11 @@ class Validator:
         
         elif isinstance(expr, ast.ArrayAccess):
             # Validate array name exists (as global or local)
-            # Note: For now we only support global arrays
-            self._check_indexable(expr.name, symbols, proc)
+            if expr.name not in symbols and expr.name not in self.globals:
+                self.errors.append(
+                    f"In proc '{proc.name}': Undefined array '{expr.name}'"
+                )
+            self._check_indexable(expr.name, symbols, proc, expr.indices)
             # Validate all index expressions
             for idx_expr in expr.indices:
                 self._validate_expr(idx_expr, symbols, proc)
@@ -885,7 +1034,7 @@ class Validator:
                     self.errors.append(
                         f"In proc '{proc.name}': Undefined struct array '{arr_name}'"
                     )
-                self._check_indexable(arr_name, symbols, proc)
+                self._check_indexable(arr_name, symbols, proc, base.indices)
                 for idx_expr in base.indices:
                     self._validate_expr(idx_expr, symbols, proc)
             elif isinstance(base, ast.UnaryOp) and base.op == '*':
@@ -916,6 +1065,7 @@ class Validator:
                         self.errors.append(
                             f"In proc '{proc.name}': Undefined array '{expr.operand.name}' in address-of expression"
                         )
+                    self._check_indexable(expr.operand.name, symbols, proc, expr.operand.indices)
                     # Validate the index expressions
                     for idx_expr in expr.operand.indices:
                         self._validate_expr(idx_expr, symbols, proc)

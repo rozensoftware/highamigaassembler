@@ -1,0 +1,5 @@
+code main:
+    proc test_index() -> int {
+        var x: int = 1;
+        return x[0];
+    }

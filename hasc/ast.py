@@ -81,6 +81,11 @@ class Module:
     node_lines: dict = field(default_factory=dict)
     # Side-channel: #import results (not AST items; codegen INCLUDEs them).
     asset_imports: List[AssetImport] = field(default_factory=list)
+    # Expanded preprocessor line -> (source path, original 1-based line).
+    line_map: list = field(default_factory=list)
+    # Source path -> splitlines() text, used by --annotate/--debug after #include.
+    source_files: dict = field(default_factory=dict)
+    source_path: Optional[str] = None
 
 
 @dataclass

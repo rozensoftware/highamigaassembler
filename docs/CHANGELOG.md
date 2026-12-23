@@ -21,6 +21,23 @@ All notable changes to the HAS (High Assembler) project will be documented in th
 
 ### Fixed
 
+- **Unsupported indexing is a hard error:** 3D+ access, rank mismatches,
+  scalar locals/globals, and multi-index through a pointer now fail in the
+  validator. Codegen no longer emits a silent `move.l #0` for those cases
+  (`--no-validate` included). Valid 1D/2D arrays and the BSS `name.l: 1`
+  pointer-buffer idiom are unchanged.
+
+- **Named-const dimensions on initialized `data` arrays:** `buf.w[MAX] = …`
+  and `tile_id: u16[MAX] = …` now parse as arrays. A one-value typed scalar
+  such as `name: i8 = 0xFB` is unchanged.
+
+- **`break` / `continue` outside a loop** are rejected by the validator
+  instead of failing late in codegen.
+
+- **`--annotate` / `--debug` after `#include`:** source comments and hasmap
+  entries use the original file and line. Format-2 `entries[].line` is kept;
+  each entry also records `file`.
+
 - **`--adf` / `create_bootable_adf`:** always `format <vol> ofs` (explicit DOS0)
   + `boot install` (Kick 2+/3.x); post-create verify of DD size, `DOS\x00`
   magic, and bootblock checksum so Workbench never sees NDOS. Optional

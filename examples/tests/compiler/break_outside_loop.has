@@ -1,0 +1,4 @@
+code main:
+    proc test_break() -> void {
+        break;
+    }

@@ -6,3 +6,5 @@ examples/tests/compiler/extern_reg_conflict_errors.has|validation
 examples/tests/compiler/getreg_invalid_reg.has|validation
 examples/tests/compiler/native_test_errors.has|validation
 examples/tests/compiler/validation_errors.has|validation
+examples/tests/compiler/index_scalar_local.has|validation
+examples/tests/compiler/break_outside_loop.has|validation

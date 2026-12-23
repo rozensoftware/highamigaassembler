@@ -236,11 +236,13 @@ def main(argv=None):
         base_dir = None
         if not args.generate:
             base_dir = os.path.dirname(os.path.abspath(args.input))
+        source_path = None if args.generate else os.path.abspath(args.input)
         mod = parser.parse(
             src,
             base_dir=base_dir,
             asset_outdir=args.asset_outdir,
             force_assets=args.force_assets,
+            source_path=source_path,
         )
     except SyntaxError as e:
         print(f"Error in {args.input}:", file=sys.stderr)

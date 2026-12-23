@@ -241,7 +241,14 @@ def strip_unused_procs(module: ast.Module, enabled: bool = False):
 
         new_items.append(ast.CodeSection(name=item.name, is_chip=item.is_chip, items=filtered))
 
-    new_module = ast.Module(items=new_items, node_lines=getattr(module, "node_lines", {}))
+    new_module = ast.Module(
+        items=new_items,
+        node_lines=getattr(module, "node_lines", {}),
+        asset_imports=list(getattr(module, "asset_imports", None) or []),
+        line_map=list(getattr(module, "line_map", None) or []),
+        source_files=dict(getattr(module, "source_files", None) or {}),
+        source_path=getattr(module, "source_path", None),
+    )
     report = StripReport(
         enabled=True,
         skipped_due_to_asm=has_top_level_asm,
