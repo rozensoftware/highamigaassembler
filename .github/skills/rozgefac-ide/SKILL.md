@@ -24,7 +24,7 @@ description: >-
 ## Toolchain + build
 
 - Never rewrite user `Makefile`. Regenerate only `rozgefac.mk`.
-- Primary build: `make` via `HasBuildService`.
+- Primary build: `make` via `HasBuildService`. **Build Project** = `make all`; **Clean** = `make clean`. Extra `.PHONY` targets from the project `Makefile` appear under **Build → Targets** (`services/makefile_targets.py`); hidden when only `all`/`clean` exist.
 - IDE UI prefs: `services/ide_settings.py` (`build_log/word_wrap`; default off = horizontal scroll). Edit → Preferences → General; Build Log toolbar checkbox.
 - Recent projects: QSettings `recent/projects` (max 5 full roots); File menu after Open File; `remember_recent_project` on open.
 
@@ -34,7 +34,7 @@ description: >-
 - Files live under `assets/`; `#import` lines only — no Makefile media rules.
 - Add/Remove: `ui/add_asset_dialog.py`, `ui/remove_asset_dialog.py`; Project dock + Edit menu. Single Add copies into `assets/` if needed then `#import`.
 - Kind options UI: `ui/import_options_form.py` (Add dialog + Properties dock Apply). Atlas: checklist of XML frame names (`sprites=`) via `services/atlas_xml.py`; Add Asset copies companion PNG (`imagePath`) with the XML.
-- Docks: `project` (tree Add/Remove + All/Sources/Assembly/Assets filter; All and Assembly include `build/*.s`), `properties` (preview + Play/Stop/Apply); selection via `services/selection.py`.
+- Docks: `project` (tree Add/Remove + All/Sources/Assembly/Assets filter; All and Assembly include `build/*.s`), `properties` (preview + Play/Stop/Apply); selection via `services/selection.py`. Bottom row: `build_log` left, `terminal` right (`MainWindow.arrange_bottom_row`).
 - Delete modes: unlink only, or unlink + delete from disk.
 - Main `.has` must `#include "rozgefac_assets.has";` (wizard template does).
 
@@ -64,6 +64,13 @@ description: >-
 - Flow: project `make all` → `create_bootable_adf` → kill prior IDE emulator → launch; no project → `hasc --adf` on current `.has`.
 - Re-run = kill-and-relaunch (no floppy hot-swap). WinUAE: write `*.rozgefac.uae` beside ADF, `winuae -f …`.
 
+## Terminal
+
+- Service: `services/terminal_session.py` (`default_shell`, `terminal_cwd`, Linux PTY `TerminalSession`).
+- Plugin: `builtin_terminal` — **Terminal** dock (`terminal`, bottom) split to the right of Build Log.
+- Linux shell: `/bin/bash -i` on a PTY, `TERM=xterm-256color`. Start cwd is the project root; `project_changed` restarts only when the root path changes.
+- Windows ConPTY is not implemented yet (`cmd.exe` is selected for later).
+
 ## Builtin plugins
 
 | Id | Role |
@@ -73,5 +80,6 @@ description: >-
 | `builtin_has_editor` | `.has` editor + compile-current |
 | `builtin_asm_editor` | `.s` Mot/vasm editor (no BP gutter); colors from VS Code asm rules |
 | `builtin_build_log` | Make/hasc output |
+| `builtin_terminal` | Interactive host shell beside Build Log (Linux bash PTY; project cwd) |
 | `builtin_cpu_debug` | Musashi CPU Debug dock + Run menu |
 | `builtin_emulator` | FS-UAE / WinUAE Run / Stop |

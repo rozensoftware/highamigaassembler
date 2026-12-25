@@ -27,9 +27,9 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -e '.[ide]'
 ```
 
-The `ide` extra installs the PySide6 desktop framework and Pillow used by the
-IDE. The editable install also installs HAS and its command-line tools into the
-same virtual environment.
+The `ide` extra installs the PySide6 desktop framework, Pillow, and `pyte`
+(VT100 emulation for the Terminal dock). The editable install also installs HAS
+and its command-line tools into the same virtual environment.
 
 Launch the IDE:
 

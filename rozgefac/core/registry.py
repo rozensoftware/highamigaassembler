@@ -18,6 +18,7 @@ BUILTIN_PLUGIN_MODULES = (
     "rozgefac.plugins.builtin_has_editor.plugin",
     "rozgefac.plugins.builtin_asm_editor.plugin",
     "rozgefac.plugins.builtin_build_log.plugin",
+    "rozgefac.plugins.builtin_terminal.plugin",
     "rozgefac.plugins.builtin_cpu_debug.plugin",
     "rozgefac.plugins.builtin_emulator.plugin",
 )

@@ -91,6 +91,7 @@ class AppCore:
             log.warning("Theme %s missing; continuing without stylesheet", theme_name)
 
         self.registry.activate_all(self.host)
+        self.window.arrange_bottom_row()
         self.window.set_status("RozGEfAC ready")
         return self.window
 
@@ -121,6 +122,7 @@ class AppCore:
             self.window.setWindowTitle(f"RozGEfAC — {self.project.name}")
             self.window.set_status(f"Opened project {directory}")
             self.window.rebuild_recent_projects_menu()
+            self.window.rebuild_make_targets_menu()
             from PySide6.QtWidgets import QDockWidget
 
             dock = self.window.findChild(QDockWidget, "project")
@@ -140,6 +142,7 @@ class AppCore:
             self.window.setWindowTitle(f"RozGEfAC — {self.project.name}")
             self.window.set_status(f"Opened project {self.project.root}")
             self.window.rebuild_recent_projects_menu()
+            self.window.rebuild_make_targets_menu()
             from PySide6.QtWidgets import QDockWidget
 
             dock = self.window.findChild(QDockWidget, "project")

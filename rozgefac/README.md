@@ -10,14 +10,15 @@ Windows later.
 
 ## Features (through step 4)
 
-- Themed dock host + plugins (Welcome, Project, Properties, HAS editor, **68000 Assembly** editor, Build Log, CPU Debug)
+- Themed dock host + plugins (Welcome, Project, Properties, HAS editor, **68000 Assembly** editor, Build Log, **Terminal**, CPU Debug)
+- **Terminal** — interactive host shell beside Build Log (Linux: `bash`; Windows `cmd.exe` later). Starts in the project folder; opening or switching a project restarts the shell there. Ctrl+Shift+C / Ctrl+Shift+V copy and paste; **Restart** relaunches the session
 - **Project filter** — All (includes `build/` / `.s`) / Sources (`.has`) / Assembly (`.s` only) / Assets
 - Asset preview: PNG/JPEG/GIF/BMP/IFF; audio: WAV/MP3/8SVX (MOD stub)
 - **HAS toolchain** preferences (source tree vs wheel + lib root)
 - **New Project** wizard → `Makefile` + `rozgefac.mk` + `rozgefac_assets.has` + `assets/` + stub `.has`
 - **Add / remove assets** → `#import` in managed `rozgefac_assets.has` (no Makefile media rules)
 - **Import options UI** — kind-specific controls in Add Asset and the **Properties** dock (Play / Stop / Apply)
-- **Build Project** via `make`; Compile Current HAS as fallback
+- **Build Project** via `make all` (Ctrl+B); **Clean** stays `make clean`. If the Makefile declares extra `.PHONY` targets (`compile`, `assemble`, `link`, `adf`, `help`, `run`, …), **Build → Targets** lists them so one can be built. Compile Current HAS (Ctrl+Shift+B) remains the single-file fallback
 - **CPU Debug (Musashi)** — Run → Run in Musashi… (Ctrl+F5): HAS line gutter breakpoints (red bullet), Step Over (F10) / Step Instruction (Shift+F10), continue, regs / **Variables** (locals+globals) / memory / disasm on a virtual 68000/68020 (no Amiga chipset; uses `hasc --debug` hasmap format 2)
 - **Run in Emulator** (Linux) — Run → Run in Emulator (Ctrl+Shift+F5): `make` → bootable ADF → kill-and-relaunch IDE-owned **FS-UAE** or **WinUAE** (prefs); Stop Emulator kills that process
 - Save / Save As / New HAS File
@@ -81,7 +82,7 @@ mygame/
 rozgefac/
   core/
   ui/             # toolchain, new-project, add/remove asset dialogs
-  services/       # assets, audio, has_build, toolchain, rozgefac_mk, asset_registry, musashi_debug
+  services/       # assets, audio, has_build, toolchain, rozgefac_mk, makefile_targets, asset_registry, musashi_debug, terminal_session
   plugins/
   themes/
   templates/
@@ -101,6 +102,16 @@ instruction step (Shift+F10), continue, registers, **Variables**, memory, and di
 Sandbox builds use `hasc --debug` (format-2 `.hasmap.json` with line labels + frame maps).
 Variables refresh on each stop (frame/stack/reg locals and labeled globals via `mem_read`).
 This validates codegen/ABI on a virtual CPU; it does **not** emulate copper/blitter/Paula.
+
+## Terminal
+
+The **Terminal** dock sits to the right of **Build Log**. It runs the host
+interactive shell (`bash` on Linux; `cmd.exe` is reserved for a later Windows
+port). The session starts in the open project folder, or in the IDE process
+directory when no project is open. Opening or switching a project restarts
+the shell in the new project root. Use **Restart** if the shell exits.
+Copy and paste with Ctrl+Shift+C and Ctrl+Shift+V so Ctrl+C still interrupts
+the running command.
 
 ## Run in Emulator (Linux)
 

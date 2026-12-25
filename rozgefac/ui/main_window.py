@@ -23,6 +23,7 @@ from rozgefac.services.ide_settings import (
     prune_missing_recent_projects,
     remove_recent_project,
 )
+from rozgefac.services.makefile_targets import extra_makefile_targets
 from rozgefac.services.rozgefac_mk import write_rozgefac_mk
 from rozgefac.services.toolchain import load_app_toolchain, save_app_toolchain
 
@@ -132,9 +133,9 @@ class MainWindow(QMainWindow):
         build_all.triggered.connect(lambda: self._make_target("all"))
         build_menu.addAction(build_all)
 
-        compile_only = QAction("Compile (make compile)", self)
-        compile_only.triggered.connect(lambda: self._make_target("compile"))
-        build_menu.addAction(compile_only)
+        self._targets_menu = build_menu.addMenu("Targets")
+        self._targets_menu.menuAction().setVisible(False)
+        build_menu.aboutToShow.connect(self.rebuild_make_targets_menu)
 
         clean = QAction("Clean", self)
         clean.triggered.connect(lambda: self._make_target("clean"))
@@ -156,6 +157,23 @@ class MainWindow(QMainWindow):
         help_menu.addAction(about)
 
         self.rebuild_recent_projects_menu()
+        self.rebuild_make_targets_menu()
+
+    def rebuild_make_targets_menu(self) -> None:
+        """Fill Build → Targets from extra Makefile .PHONY names."""
+        menu = getattr(self, "_targets_menu", None)
+        if menu is None:
+            return
+        menu.clear()
+        extras: list[str] = []
+        root = self._core.project.root
+        if root is not None:
+            extras = extra_makefile_targets(root)
+        for name in extras:
+            act = QAction(name, self)
+            act.triggered.connect(lambda checked=False, t=name: self._make_target(t))
+            menu.addAction(act)
+        menu.menuAction().setVisible(bool(extras))
 
     def rebuild_recent_projects_menu(self) -> None:
         """Refresh File menu recent links (full paths); drop missing dirs from conf."""
@@ -225,6 +243,16 @@ class MainWindow(QMainWindow):
             view_menu.addAction(dock.toggleViewAction())
         if not contrib.visible_by_default:
             dock.hide()
+
+    def arrange_bottom_row(self) -> None:
+        """Place Build Log and Terminal side by side on the bottom dock row."""
+        build = self._docks.get("build_log")
+        term = self._docks.get("terminal")
+        if build is None or term is None:
+            return
+        self.splitDockWidget(build, term, Qt.Orientation.Horizontal)
+        self.resizeDocks([build, term], [640, 640], Qt.Orientation.Horizontal)
+        self.resizeDocks([build, term], [220, 220], Qt.Orientation.Vertical)
 
     def install_editor(self, contrib: EditorContribution) -> None:
         for suffix in contrib.suffixes:

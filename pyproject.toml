@@ -34,6 +34,7 @@ tools = [
 ide = [
     "PySide6>=6.5.0",
     "Pillow>=8.0",
+    "pyte>=0.8.0",
 ]
 
 [project.scripts]
