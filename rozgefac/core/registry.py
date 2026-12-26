@@ -16,6 +16,8 @@ BUILTIN_PLUGIN_MODULES = (
     "rozgefac.plugins.builtin_welcome.plugin",
     "rozgefac.plugins.builtin_asset_browser.plugin",
     "rozgefac.plugins.builtin_has_editor.plugin",
+    "rozgefac.plugins.builtin_scr_editor.plugin",
+    "rozgefac.plugins.builtin_bob_browser.plugin",
     "rozgefac.plugins.builtin_asm_editor.plugin",
     "rozgefac.plugins.builtin_build_log.plugin",
     "rozgefac.plugins.builtin_terminal.plugin",

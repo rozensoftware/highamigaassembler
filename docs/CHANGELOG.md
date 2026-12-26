@@ -6,6 +6,30 @@ All notable changes to the HAS (High Assembler) project will be documented in th
 
 ### Added
 
+- **RozGEfAC Project Properties**: File → Project Properties sets the open
+  project's main HAS file and linked libraries after the project is created.
+  Saving writes `*.rozproj` and regenerates `rozgefac.mk`. Preferences still
+  leave the project library list unchanged.
+
+- **`.scr` screen files**: format 1 documents a `320x256x32` or `640x256x16`
+  screen with either a solid `BACKGROUND COLOR` or a full-screen PNG/IFF
+  `BACKGROUND IMAGE`. Format 2 adds a `320x256x32` tileset maze (`TILE` 16 or
+  32). Format 3 places BOB instances (`BOB` / `PREFAB` / `FROM`) and a
+  `DOUBLEBUFFER yes|no` flag. `tools/scr_export.py` (`has-scr-export`) writes
+  loopless HAS; `runtime/screen_runtime.has` sets the mode, paints both double
+  buffers, and stamps occupied maze cells with `BlitTile`. Format 3 show HAS
+  creates each BOB, pastes visible instances by priority, and exports
+  `scr_<name>_release`. Each `.scr` has a user-owned companion `<name>.has`
+  with `scr_<name>_init`, `scr_<name>_action`, and `scr_<name>_destroy`.
+  `screen_main.has` owns the current screen; `main.has` owns `TakeSystem`,
+  `HeapInit`, the frame loop, and `ReleaseSystem`. Preview:
+  `examples/screens/` still calls `scr_<name>_show()` directly. RozGEfAC opens
+  `.scr` in the Screen editor. Double-click a `.scr` in the Project tree to
+  open it. **Add Asset…** Kind **Screen** configures a new `assets/<name>.scr`
+  and writes the companion HAS if it is missing. The **BOBs** dock lists linked
+  bob and atlas-frame prefabs for placement on the screen. See
+  [Screen files](SCREEN_FILE.md).
+
 - **`BlitCopyRect`** (`lib/blitter.s`): synchronous, opaque rectangular
   chip-RAM copy with independent row strides, word alignment, large-transfer
   splitting, and explicit validation/DMA error results. Auto-linked by the CLI
@@ -20,6 +44,17 @@ All notable changes to the HAS (High Assembler) project will be documented in th
   `examples/tests/compiler/zx0_smoke.has`.
 
 ### Fixed
+
+- **Picture backgrounds use the mode canvas:** `#import image` and the Screen
+  editor convert a background to the screen mode on a canvas of that
+  resolution. A smaller picture keeps its size and is centered. A larger
+  picture is scaled down to fit. Transparent pixels use a black backdrop, so
+  the editor preview and the Amiga picture match.
+
+- **RozGEfAC Run in Emulator rejects ReCode Kickstarts:** a 256/512 KiB ROM
+  whose reset vector lands at `$200000` is refused before launch. Those
+  developer images boot to a green screen when loaded as a normal Kickstart.
+  Use a retail ROM mapped at `$F80000`.
 
 - **Unsupported indexing is a hard error:** 3D+ access, rank mismatches,
   scalar locals/globals, and multi-index through a pointer now fail in the

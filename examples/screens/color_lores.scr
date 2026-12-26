@@ -1,0 +1,5 @@
+// Format 1 screen: 320x256x32 with a solid backdrop.
+SCREEN color_lores
+FORMAT 1
+MODE 320x256x32
+BACKGROUND COLOR $024

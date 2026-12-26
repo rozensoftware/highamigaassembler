@@ -124,6 +124,25 @@ def resolve_emulator_binary(ide: IdeSettings) -> Path:
     return resolve_fs_uae(ide)
 
 
+# Retail 256/512 KiB Kickstarts reset into the ROM window at $F80000 / $FC0000.
+# A600 developer ReCode images reset at $2000D2 and boot to a green screen
+# when FS-UAE/WinUAE load them as a normal Kickstart.
+_KICKSTART_ROM_SIZES = frozenset({262144, 524288})
+_RECODE_RESET_BASE = 0x00200000
+_RECODE_RESET_END = 0x00280000
+
+
+def kickstart_reset_vector(path: Path) -> int | None:
+    """Return the 68000 reset PC from a raw Kickstart header, or None."""
+    try:
+        header = Path(path).read_bytes()[:8]
+    except OSError:
+        return None
+    if len(header) < 8 or header[2:4] != b"\x4e\xf9":
+        return None
+    return int.from_bytes(header[4:8], "big")
+
+
 def validate_kickstart(ide: IdeSettings) -> Path:
     raw = (ide.emulator_kickstart or "").strip()
     if not raw:
@@ -133,6 +152,19 @@ def validate_kickstart(ide: IdeSettings) -> Path:
     path = Path(raw).expanduser()
     if not path.is_file():
         raise EmulatorLaunchError(f"Kickstart ROM not found: {path}")
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        raise EmulatorLaunchError(f"Kickstart ROM not readable: {path}") from exc
+    if size in _KICKSTART_ROM_SIZES:
+        reset = kickstart_reset_vector(path)
+        if reset is not None and _RECODE_RESET_BASE <= reset < _RECODE_RESET_END:
+            raise EmulatorLaunchError(
+                f"Kickstart ROM {path.name} is a developer ReCode image "
+                f"(reset ${reset:06X}). It boots to a green screen on A500/A600/A2000. "
+                "Choose a retail Kickstart mapped at $F80000 in "
+                "Edit → Preferences → Emulator."
+            )
     return path
 
 

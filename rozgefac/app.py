@@ -25,6 +25,7 @@ from rozgefac.services.has_build import HasBuildService
 from rozgefac.services.emulator_launch import EmulatorLaunchService
 from rozgefac.services.ide_settings import IdeSettingsService, remember_recent_project
 from rozgefac.services.musashi_debug import DebugSessionService
+from rozgefac.services.screen_edit import ScreenEditService
 from rozgefac.services.selection import SelectionService
 from rozgefac.services.toolchain import load_app_toolchain
 from rozgefac.ui.main_window import MainWindow
@@ -51,6 +52,7 @@ class AppCore:
         audio = AudioPlaybackService(self.window)
         build = HasBuildService(self.window)
         selection = SelectionService(self.window)
+        screen_edit = ScreenEditService(self.window)
         ide_settings = IdeSettingsService(self.window)
         debug = DebugSessionService(self.window)
         emulator = EmulatorLaunchService(self.window)
@@ -58,6 +60,7 @@ class AppCore:
         self.services.register("audio", audio)
         self.services.register("build", build)
         self.services.register("selection", selection)
+        self.services.register("screen_edit", screen_edit)
         self.services.register("ide_settings", ide_settings)
         self.services.register("debug", debug)
         self.services.register("emulator", emulator)
@@ -123,6 +126,7 @@ class AppCore:
             self.window.set_status(f"Opened project {directory}")
             self.window.rebuild_recent_projects_menu()
             self.window.rebuild_make_targets_menu()
+            self.window._sync_project_properties_action()
             from PySide6.QtWidgets import QDockWidget
 
             dock = self.window.findChild(QDockWidget, "project")
@@ -143,6 +147,7 @@ class AppCore:
             self.window.set_status(f"Opened project {self.project.root}")
             self.window.rebuild_recent_projects_menu()
             self.window.rebuild_make_targets_menu()
+            self.window._sync_project_properties_action()
             from PySide6.QtWidgets import QDockWidget
 
             dock = self.window.findChild(QDockWidget, "project")

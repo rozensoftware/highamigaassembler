@@ -70,6 +70,7 @@ If a feature cannot preserve predictable assembly behavior, it belongs in toolin
 
 [RozGEfAC](rozgefac/README.md) is the integrated desktop environment for HAS
 developers. It brings HAS and assembly editing, project and asset management,
+the Screen editor with BOB placement, Project Properties for linked libraries,
 build output, and CPU debugging together in one plugin-hosted IDE. On Linux it
 can also build and launch projects in FS-UAE or WinUAE. The compiler remains
 usable from the command line without the IDE.
@@ -210,6 +211,7 @@ Legacy two-step scripts remain available: `./scripts/build.sh` and
 - **[docs/SHIFT_OPERATORS.md](docs/SHIFT_OPERATORS.md)** - Shift operation details
 - **[docs/SCROLL_FUNCTION.md](docs/SCROLL_FUNCTION.md)** - Pixel scrolling and hardware fine-scroll behavior
 - **[docs/PYTHON_INTEGRATION.md](docs/PYTHON_INTEGRATION.md)** - Using Python for code generation
+- **[docs/SCREEN_FILE.md](docs/SCREEN_FILE.md)** - `.scr` screen documents, maze tiles, format 3 BOB placement and double-buffer flag, HAS export, code-behind init/action/destroy, `screen_main.has`, RozGEfAC Screen editor / BOB dock / Screen asset, and game-owned frame loop
 - **[docs/PYTHON_GENERATION_TUTORIAL.md](docs/PYTHON_GENERATION_TUTORIAL.md)** - Step-by-step Python integration
 - **[docs/MUSASHI_USER_GUIDE.md](docs/MUSASHI_USER_GUIDE.md)** - User guide: test generated code on a virtual m68k CPU (Linux-only)
 - **[docs/MUSASHI_RUNTIME_TESTING.md](docs/MUSASHI_RUNTIME_TESTING.md)** - Technical Musashi runtime integration overview
@@ -473,6 +475,7 @@ tests/                      # Pytest compiler, runtime, GUI, and tool tests
 lib/                        # Assembly runtime and standard library modules
 include/                    # Shared assembly include files
 scripts/                    # Build, regression, and Musashi runtime scripts
+runtime/                    # Shared HAS runtime modules used by exported screens
 tools/                      # Asset conversion and assembly-data utilities
 docs/                       # Language, runtime, tool, and contributor documentation
 vscode-highamigassembler/   # VS Code extension (syntax, navigation, themes)
@@ -774,7 +777,7 @@ code main:
 - **tileset:** PNG grid → chip (`DATA_C`) row-interleaved tiles; `tile_w`/`tile_h` in **8|16|32**, `planes`, optional `match_palette=<label>` (import that palette/atlas first; omits a private palette copy).
 - **tilemap:** Tiled orthogonal `.tmx` / `.json` → fast RAM (`DATA`) index grid; reads CSV, array, base64, zlib, and gzip layer data; `layer=` (single, 0-based indices) or `layers=all` / `layers=A,B` (multi-layer directory, 1-based indices, bottom→top); also supports `allow_flip`, `index_size=b|w`, and `firstgid=`. Draw with `lib/tilemap.s` (`DrawTilemapGrid` / `DrawTilemap` / `DrawTilemapMulti`) in **mode 0 only**.
 - **font:** C64 charset `.bin` (raw chargen) or `.s`/`.asm` (`dc.b` / `.byte`) → 5-plane Amiga font table (`SECTION fonts,DATA`, ASCII 32–127); use with `SetFont(&label)`. No options.
-- **image:** PNG/JPEG/GIF/BMP/IFF → full-screen chip picture for `ShowPicture` (+ `label_palette` for `LoadPalette`). `mode=lores|hires|ham6` (default `lores`; aliases `320x256x32`, `640x256x16`, `mode0|1|2`). Lores = mode 0 (320×256×32, 5 planes, line-interleaved, 51200 bytes); hires = mode 1 (640×256×16, 4 planes, line-interleaved, 81920 bytes); ham6 = mode 2 (320×256, 6 planes, pure planar, 61440 bytes). Optional `dither=none|fs|ordered` (default **`fs`** / Floyd–Steinberg). Source is resized to the target resolution. Not a BOB — do not pass to `CreateBob`.
+- **image:** PNG/JPEG/GIF/BMP/IFF → full-screen chip picture for `ShowPicture` (+ `label_palette` for `LoadPalette`). `mode=lores|hires|ham6` (default `lores`; aliases `320x256x32`, `640x256x16`, `mode0|1|2`). Lores = mode 0 (320×256×32, 5 planes, line-interleaved, 51200 bytes); hires = mode 1 (640×256×16, 4 planes, line-interleaved, 81920 bytes); ham6 = mode 2 (320×256, 6 planes, pure planar, 61440 bytes). Optional `dither=none|fs|ordered` (default **`fs`** / Floyd–Steinberg). The output canvas is the mode resolution. A smaller source keeps its size and is centered; a larger source is scaled down to fit. Transparent pixels use a black backdrop. Not a BOB — do not pass to `CreateBob`.
 
 How-to (import + draw): [docs/DEVELOPERS_GUIDE.md](docs/DEVELOPERS_GUIDE.md#guide-multi-layer-tiled-maps),
 API: [docs/LIBRARY_REFERENCE.md](docs/LIBRARY_REFERENCE.md#tilemaps--tiled-map-blit).

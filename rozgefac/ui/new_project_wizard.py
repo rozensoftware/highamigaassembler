@@ -1,11 +1,10 @@
-"""New Project wizard — scaffolds Makefile, rozgefac.mk, main.has, .rozproj."""
+"""New Project wizard — scaffolds Makefile, rozgefac.mk, main.has, screen_main.has, .rozproj."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 from PySide6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QFileDialog,
     QFormLayout,
@@ -14,7 +13,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
-    QScrollArea,
     QVBoxLayout,
     QWizard,
     QWizardPage,
@@ -23,15 +21,16 @@ from PySide6.QtWidgets import (
 from rozgefac.services.rozgefac_mk import (
     write_main_has,
     write_rozgefac_mk,
+    write_screen_main_has,
     write_stock_makefile,
 )
 from rozgefac.services.toolchain import (
     DEFAULT_LIBS,
-    WIZARD_LIB_CHOICES,
     ToolchainConfig,
-    list_lib_basenames,
+    apply_lib_autodeps,
     load_app_toolchain,
 )
+from rozgefac.ui.lib_checklist import LibChecklist
 
 
 class _LocationPage(QWizardPage):
@@ -163,34 +162,19 @@ class _LibsPage(QWizardPage):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setTitle("Sources and libraries")
-        self.setSubTitle("Main .has file and which lib/*.s to link.")
+        self.setSubTitle(
+            "Main .has file and which lib/*.s to link. "
+            "Check tilemap for a maze, and bob when you place BOBs. "
+            "You can change these later in File → Project Properties."
+        )
         layout = QVBoxLayout(self)
         form = QFormLayout()
         self.main_has = QLineEdit("main.has")
         form.addRow("Main HAS file", self.main_has)
         layout.addLayout(form)
         layout.addWidget(QLabel("Link libraries:"))
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        from PySide6.QtWidgets import QWidget
-
-        inner_w = QWidget()
-        self._lib_layout = QVBoxLayout(inner_w)
-        self._checks: dict[str, QCheckBox] = {}
-        cfg = load_app_toolchain()
-        names = list_lib_basenames(cfg)
-        if not names:
-            names = list(WIZARD_LIB_CHOICES)
-        ordered = [n for n in WIZARD_LIB_CHOICES if n in names]
-        ordered += [n for n in names if n not in ordered]
-        for name in ordered:
-            cb = QCheckBox(name)
-            cb.setChecked(name in DEFAULT_LIBS)
-            self._checks[name] = cb
-            self._lib_layout.addWidget(cb)
-        self._lib_layout.addStretch(1)
-        scroll.setWidget(inner_w)
-        layout.addWidget(scroll)
+        self._libs = LibChecklist(self, cfg=load_app_toolchain(), selected=list(DEFAULT_LIBS))
+        layout.addWidget(self._libs)
         self.registerField("main_has", self.main_has)
         self.main_has.textChanged.connect(self.completeChanged)
 
@@ -205,7 +189,7 @@ class _LibsPage(QWizardPage):
         return True
 
     def selected_libs(self) -> list[str]:
-        return [name for name, cb in self._checks.items() if cb.isChecked()]
+        return self._libs.selected_libs()
 
 
 class _SummaryPage(QWizardPage):
@@ -267,14 +251,7 @@ class NewProjectWizard(QWizard):
 
         tc = self._tc.toolchain_partial()
         tc.main_has = main_has
-        tc.libs = self._libs.selected_libs()
-        # Common auto-deps so stock projects link cleanly
-        if "graphics" in tc.libs and "sprite" not in tc.libs:
-            tc.libs.append("sprite")
-        if "audio" in tc.libs and "ptplayer" not in tc.libs:
-            tc.libs.append("ptplayer")
-        if "bob" in tc.libs and "graphics" in tc.libs and "sprite" not in tc.libs:
-            tc.libs.append("sprite")
+        tc.libs = apply_lib_autodeps(self._libs.selected_libs())
 
         from rozgefac.core.project import ProjectModel
         from rozgefac.services.asset_registry import ensure_assets_scaffold
@@ -284,6 +261,7 @@ class NewProjectWizard(QWizard):
         write_rozgefac_mk(root, tc)
         write_stock_makefile(root)
         write_main_has(root, main_has, name)
+        write_screen_main_has(root)
         ensure_assets_scaffold(root)
 
         self._created_root = root

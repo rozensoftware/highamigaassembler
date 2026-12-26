@@ -49,6 +49,9 @@ MAIN_OBJ := $(BUILD_DIR)/{stem}.o
 EXE_FILE := $(BUILD_DIR)/{stem}.exe
 
 LIB_OBJS := {lib_objs if lib_objs else ""}
+
+SCR_EXPORT := $(PYTHON) $(HAS_ROOT)/tools/scr_export.py
+SCREEN_RUNTIME := $(HAS_ROOT)/runtime/screen_runtime.has
 """
     out.write_text(content, encoding="utf-8")
     return out
@@ -74,4 +77,17 @@ def write_stock_makefile(project_root: Path) -> Path:
 def write_main_has(project_root: Path, filename: str, project_name: str) -> Path:
     dest = Path(project_root) / filename
     dest.write_text(read_main_has_template(project_name), encoding="utf-8")
+    return dest
+
+
+def read_screen_main_template() -> str:
+    path = templates_dir() / "screen_main.has.template"
+    return path.read_text(encoding="utf-8")
+
+
+def write_screen_main_has(project_root: Path) -> Path:
+    dest = Path(project_root) / "screen_main.has"
+    if dest.is_file():
+        return dest
+    dest.write_text(read_screen_main_template(), encoding="utf-8")
     return dest

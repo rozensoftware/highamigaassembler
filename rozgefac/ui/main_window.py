@@ -98,6 +98,11 @@ class MainWindow(QMainWindow):
         open_proj.triggered.connect(self._open_project)
         file_menu.addAction(open_proj)
 
+        self._project_props = QAction("Project Properties…", self)
+        self._project_props.triggered.connect(self._project_properties)
+        file_menu.addAction(self._project_props)
+        self._sync_project_properties_action()
+
         open_file = QAction("Open File…", self)
         open_file.setShortcut(QKeySequence("Ctrl+Shift+O"))
         open_file.triggered.connect(self._open_file_dialog)
@@ -418,10 +423,28 @@ class MainWindow(QMainWindow):
             self,
             "Open File",
             str(self._core.project.root or Path.cwd()),
-            "HAS / Assets (*.has *.png *.iff *.wav *.mp3 *.mod);;All (*.*)",
+            "HAS / Screens / Assets (*.has *.scr *.png *.iff *.wav *.mp3 *.mod);;All (*.*)",
         )
         if path:
             self.open_document(path)
+
+    def _sync_project_properties_action(self) -> None:
+        action = getattr(self, "_project_props", None)
+        if action is not None:
+            action.setEnabled(self._core.project.is_open)
+
+    def _project_properties(self) -> None:
+        if not self._core.project.is_open or self._core.project.root is None:
+            QMessageBox.information(self, "Project Properties", "Open a project first.")
+            return
+        from .project_properties_dialog import ProjectPropertiesDialog
+
+        dlg = ProjectPropertiesDialog(self._core.project, self)
+        if not dlg.exec():
+            return
+        cfg = self._core.project.toolchain()
+        self._core.services.get("build").set_toolchain(cfg)
+        self.set_status("Project properties saved")
 
     def _preferences(self) -> None:
         from rozgefac.services.ide_settings import load_ide_settings

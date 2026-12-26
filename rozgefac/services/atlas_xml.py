@@ -61,16 +61,27 @@ def list_atlas_sprite_names(xml_path: Path | str) -> list[str]:
 
     Order matches the XML. Zero-size sprites are skipped (same as the importer).
     """
+    return [sprite["n"] for sprite in list_atlas_sprites(xml_path)]
+
+
+def list_atlas_sprites(xml_path: Path | str) -> list[dict[str, int | str | bool]]:
+    """Return TexturePacker sprite records used by the BOB prefab browser.
+
+    Each item has ``n``, ``x``, ``y``, ``w``, ``h``, and ``rotated``.
+    Zero-size and duplicate names are skipped.
+    """
     root = _parse_root(Path(xml_path))
     if root is None:
         return []
-    names: list[str] = []
+    sprites: list[dict[str, int | str | bool]] = []
     seen: set[str] = set()
     for elem in root.findall("sprite"):
         name = (elem.get("n") or "").strip()
         if not name or name in seen:
             continue
         try:
+            x = int(elem.get("x", 0))
+            y = int(elem.get("y", 0))
             w = int(elem.get("w", 0))
             h = int(elem.get("h", 0))
         except ValueError:
@@ -78,5 +89,8 @@ def list_atlas_sprite_names(xml_path: Path | str) -> list[str]:
         if w <= 0 or h <= 0:
             continue
         seen.add(name)
-        names.append(name)
-    return names
+        rotated = (elem.get("r") or "").strip().lower() in {"y", "yes", "true", "1"}
+        sprites.append(
+            {"n": name, "x": x, "y": y, "w": w, "h": h, "rotated": rotated}
+        )
+    return sprites

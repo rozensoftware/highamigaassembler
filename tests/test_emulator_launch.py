@@ -176,6 +176,21 @@ def test_validate_kickstart_required(tmp_path: Path):
     assert validate_kickstart(IdeSettings(emulator_kickstart=str(kick))) == kick
 
 
+def _kick_header(reset: int) -> bytes:
+    return b"\x11\x14\x4e\xf9" + reset.to_bytes(4, "big") + b"\x00" * (524288 - 8)
+
+
+def test_validate_kickstart_rejects_recode_reset(tmp_path: Path):
+    retail = tmp_path / "retail.rom"
+    retail.write_bytes(_kick_header(0x00F800D2))
+    assert validate_kickstart(IdeSettings(emulator_kickstart=str(retail))) == retail
+
+    recode = tmp_path / "recode.rom"
+    recode.write_bytes(_kick_header(0x002000D2))
+    with pytest.raises(EmulatorLaunchError, match="ReCode"):
+        validate_kickstart(IdeSettings(emulator_kickstart=str(recode)))
+
+
 def test_ide_settings_emulator_fields_present():
     cfg = IdeSettings(
         emulator_backend="winuae",

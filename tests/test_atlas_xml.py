@@ -14,6 +14,11 @@ def test_list_atlas_sprite_names_mini_atlas():
     xml = ROOT / "examples" / "tests" / "compiler" / "assets" / "mini_atlas.xml"
     names = list_atlas_sprite_names(xml)
     assert names == ["frame_0.png", "frame_1.png"]
+    from rozgefac.services.atlas_xml import list_atlas_sprites
+
+    sprites = list_atlas_sprites(xml)
+    assert sprites[0]["w"] == 16
+    assert sprites[1]["x"] == 16
 
 
 def test_list_atlas_sprite_names_missing():

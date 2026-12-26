@@ -1235,7 +1235,9 @@ Asset Conversion section.
 
 PNG/IFF → chip planar picture for `ShowPicture` (not a BOB). Modes match
 `SetGraphicsMode`: `lores` (0 / 320×256×32), `hires` (1 / 640×256×16),
-`ham6` (2). Default dither is Floyd–Steinberg (`fs`).
+`ham6` (2). Default dither is Floyd–Steinberg (`fs`). The canvas is the mode
+resolution: a smaller source stays native size and is centered, and a larger
+source is scaled down to fit. Transparent pixels use a black backdrop.
 
 ```has
 #import image "assets/title.png" as title_pic mode=lores;

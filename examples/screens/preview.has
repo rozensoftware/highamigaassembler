@@ -1,0 +1,55 @@
+// Preview the color_lores.scr screen.
+// This main module owns TakeSystem, the wait loop, and ReleaseSystem.
+// Build: make -C examples/screens
+
+#pragma lockreg(a5);
+
+const KEY_ESC = 69;
+
+extern func TakeSystem() -> void;
+extern func ReleaseSystem() -> void;
+extern func Show() -> void;
+extern func WaitVBlank() -> void;
+extern func InitKeyboard() -> void;
+extern func GetKey() -> byte;
+extern func ClearKey() -> void;
+extern func ReadMouse() -> void;
+extern func GetMouseLBtn() -> int;
+extern func scr_color_lores_show() -> int;
+
+public main;
+
+code preview:
+
+    asm {
+        jsr TakeSystem
+        jsr main
+        jmp ReleaseSystem
+    }
+
+    proc main() -> int
+    {
+        var key: byte;
+
+        if (scr_color_lores_show() < 0) {
+            return -1;
+        }
+
+        call Show();
+        call InitKeyboard();
+        call ClearKey();
+
+        while (1) {
+            call WaitVBlank();
+            call Show();
+            call ReadMouse();
+            key = GetKey();
+            if (key == KEY_ESC) {
+                break;
+            }
+            if (GetMouseLBtn() != 0) {
+                break;
+            }
+        }
+        return 0;
+    }

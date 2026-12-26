@@ -97,6 +97,8 @@ def sanitize_label(stem: str) -> str:
 
 def guess_kind(path: Path) -> str:
     suffix = path.suffix.lower()
+    if suffix == ".scr":
+        return "screen"
     if suffix == ".mod":
         return "music"
     if suffix in {".raw", ".8svx"}:

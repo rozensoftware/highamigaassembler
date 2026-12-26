@@ -61,8 +61,9 @@ Install and configure these separately if you need their workflows:
 - **Create bootable ADFs:** install `amitools` in the active environment for
   `xdftool`, or configure an existing `xdftool` executable.
 - **Run in an emulator:** install FS-UAE or WinUAE, configure its executable in
-  **Edit → Preferences → Emulator**, and provide a Kickstart ROM. Emulator
-  launching is currently Linux-only.
+  **Edit → Preferences → Emulator**, and provide a retail Kickstart ROM mapped
+  at `$F80000`. A developer ReCode ROM that resets at `$200000` is rejected.
+  Emulator launching is currently Linux-only.
 - **Use the Musashi CPU debugger:** build the runner from the repository root:
 
   ```bash

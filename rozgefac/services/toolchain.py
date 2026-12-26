@@ -264,3 +264,25 @@ def list_lib_basenames(cfg: ToolchainConfig) -> list[str]:
         return list(WIZARD_LIB_CHOICES)
     names = sorted(p.stem for p in lib_dir.glob("*.s"))
     return names
+
+
+def ordered_lib_names(cfg: ToolchainConfig) -> list[str]:
+    """Wizard/project library checklist order: preferred names, then the rest."""
+    names = list_lib_basenames(cfg)
+    if not names:
+        names = list(WIZARD_LIB_CHOICES)
+    ordered = [name for name in WIZARD_LIB_CHOICES if name in names]
+    ordered += [name for name in names if name not in ordered]
+    return ordered
+
+
+def apply_lib_autodeps(libs: list[str]) -> list[str]:
+    """Add libraries the stock sources expect once a related lib is selected."""
+    out = list(libs)
+    if "graphics" in out and "sprite" not in out:
+        out.append("sprite")
+    if "audio" in out and "ptplayer" not in out:
+        out.append("ptplayer")
+    if "bob" in out and "graphics" in out and "sprite" not in out:
+        out.append("sprite")
+    return out

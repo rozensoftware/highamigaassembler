@@ -1,0 +1,85 @@
+// Screen manager. Safe to edit.
+// main.has owns TakeSystem, the VBlank loop, and ReleaseSystem.
+// ScreenStart inits the first screen. ScreenFrame runs the current
+// screen action: 0 stays, a positive SCR_ID switches, a negative
+// value asks main to leave the loop. ScreenStop destroys the current screen.
+
+#pragma lockreg(a5);
+
+extern func ScreenDispatchFirst() -> int;
+extern func ScreenDispatchInit(id: int) -> int;
+extern func ScreenDispatchAction(id: int) -> int;
+extern func ScreenDispatchDestroy(id: int) -> int;
+
+bss screen_main_bss:
+    screen_current_id.l: 1
+
+public ScreenStart;
+public ScreenFrame;
+public ScreenStop;
+
+code screen_main:
+
+    proc ScreenStart() -> int
+    {
+        var id: int;
+        var result: int;
+
+        id = ScreenDispatchFirst();
+        screen_current_id = 0;
+        if (id == 0) {
+            return 0;
+        }
+        result = ScreenDispatchInit(id);
+        if (result < 0) {
+            return -1;
+        }
+        screen_current_id = id;
+        return 0;
+    }
+
+    proc ScreenFrame() -> int
+    {
+        var next: int;
+        var result: int;
+
+        if (screen_current_id == 0) {
+            return 0;
+        }
+        next = ScreenDispatchAction(screen_current_id);
+        if (next < 0) {
+            return next;
+        }
+        if (next == 0) {
+            return 0;
+        }
+        if (next == screen_current_id) {
+            return 0;
+        }
+        result = ScreenDispatchDestroy(screen_current_id);
+        if (result < 0) {
+            return -1;
+        }
+        screen_current_id = 0;
+        result = ScreenDispatchInit(next);
+        if (result < 0) {
+            return -1;
+        }
+        screen_current_id = next;
+        return 0;
+    }
+
+    proc ScreenStop() -> int
+    {
+        var result: int;
+
+        if (screen_current_id == 0) {
+            return 0;
+        }
+        result = ScreenDispatchDestroy(screen_current_id);
+        screen_current_id = 0;
+        if (result < 0) {
+            return -1;
+        }
+        return 0;
+    }

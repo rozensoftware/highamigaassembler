@@ -85,3 +85,7 @@ def tile_importer() -> None:
 
 def tiled_map_importer() -> None:
     _run_tool("tiled_map_importer.py")
+
+
+def scr_export() -> None:
+    _run_tool("scr_export.py")

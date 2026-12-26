@@ -51,7 +51,7 @@ class ProjectPanel(QWidget):
             self._filter_combo.addItem(label, fid)
         self._filter_combo.setToolTip(
             "All: full tree including build/ (generated .s).\n"
-            "Sources: .has files.\n"
+            "Sources: .has and .scr files.\n"
             "Assembly: .s files only (includes build/).\n"
             "Assets: assets/ and ★-linked files."
         )
@@ -194,18 +194,19 @@ class ProjectPanel(QWidget):
             self._selection.select(path)
         assets = self._host.services.get("assets")
         kind = assets.classify(path)
-        if kind in {"has", "text"}:
+        suffix = path.suffix.lower()
+        editors = getattr(self._host.main_window, "_editors_by_suffix", {})
+        if suffix in editors or kind in {"has", "text"}:
             self._host.open_document(str(path))
-        elif kind == "other" and path.suffix.lower() in {
+        elif kind == "other" and suffix in {
             ".s",
+            ".scr",
             ".json",
             ".toml",
             ".md",
             ".txt",
             ".has",
         }:
-            self._host.open_document(str(path))
-        elif path.suffix.lower() == ".s":
             self._host.open_document(str(path))
 
     def _add_asset(self) -> None:

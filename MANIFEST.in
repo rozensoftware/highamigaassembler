@@ -1,6 +1,7 @@
 include LICENSE
 include VERSION
 recursive-include lib *
+recursive-include runtime *
 recursive-include tools *.py
 recursive-include scripts *.sh
 recursive-include scripts/tests *

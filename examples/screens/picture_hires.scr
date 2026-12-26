@@ -1,0 +1,6 @@
+// Format 1 screen: 640x256x16 with a full-screen PNG background.
+SCREEN picture_hires
+FORMAT 1
+MODE 640x256x16
+BACKGROUND IMAGE "assets/title.png"
+DITHER none

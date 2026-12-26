@@ -1,0 +1,1368 @@
+#!/usr/bin/env python3
+"""Parse a HAS `.scr` screen document and export loopless HAS.
+
+A `.scr` file describes one screen: display mode plus either a solid
+background color or a full-screen PNG/IFF picture. Format 2 adds a lores
+tileset and a maze map. Format 3 adds DOUBLEBUFFER and placed BOB instances.
+The exporter writes loopless show HAS that calls `runtime/screen_runtime.has`.
+Companion `<name>.has` holds init/action/destroy. `--dispatch` writes the
+screen manager map. The game program owns TakeSystem, the frame loop, and
+ReleaseSystem.
+
+    python tools/scr_export.py examples/screens/color_lores.scr
+    python tools/scr_export.py title.scr -o build/screens/title.has
+    python tools/scr_export.py title.scr --validate
+    python tools/scr_export.py title.scr --codebehind-only
+    python tools/scr_export.py --dispatch --project-root .
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional, Sequence
+
+
+FORMAT_1 = 1
+FORMAT_2 = 2
+FORMAT_3 = 3
+FORMAT_VERSIONS = (FORMAT_1, FORMAT_2, FORMAT_3)
+
+MODE_LORES = "320x256x32"
+MODE_HIRES = "640x256x16"
+MODES = {
+    MODE_LORES: {"gfx_mode": 0, "image_mode": "320x256x32", "colors": 32, "width": 320, "height": 256},
+    MODE_HIRES: {"gfx_mode": 1, "image_mode": "640x256x16", "colors": 16, "width": 640, "height": 256},
+}
+
+TILE_SIZES = (16, 32)
+TILESET_PLANES = 5
+TILESET_COLORS = 32
+
+DITHERS = ("none", "fs", "ordered")
+DEFAULT_DITHER = "fs"
+IMAGE_SUFFIXES = {".png", ".iff", ".ilbm", ".lbm"}
+ATLAS_SUFFIXES = {".xml"}
+YES_NO = {"yes": True, "no": False}
+
+_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_LINE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*(.*)$")
+_IMAGE_RE = re.compile(r'^IMAGE\s+"([^"]+)"\s*$', re.IGNORECASE)
+_COLOR_RE = re.compile(r"^COLOR\s+(\S+)\s*$", re.IGNORECASE)
+_TILESET_RE = re.compile(r'^"([^"]+)"\s*$')
+_MAP_ROW_RE = re.compile(r"^[0-9]+(?:\s+[0-9]+)*$")
+_BOB_RE = re.compile(
+    r"^([A-Za-z_][A-Za-z0-9_]*)\s+"
+    r"PREFAB\s+([A-Za-z_][A-Za-z0-9_]*)\s+"
+    r'FROM\s+"([^"]+)"'
+    r'(?:\s+FRAME\s+(?:"([^"]+)"|(\S+)))?'
+    r"\s+X\s+(-?\d+)\s+Y\s+(-?\d+)"
+    r"(?:\s+VISIBLE\s+(yes|no))?"
+    r"(?:\s+PRIORITY\s+(-?\d+))?"
+    r"(?:\s+OPAQUE\s+(yes|no))?"
+    r"\s*$",
+    re.IGNORECASE,
+)
+_IMPORT_RE = re.compile(
+    r'^\s*#import\s+(\w+)\s+"([^"]+)"\s+as\s+([A-Za-z_][A-Za-z0-9_]*)'
+    r"(.*?);\s*(?://.*)?$"
+)
+
+REQUIRED_KEYS = ("SCREEN", "FORMAT", "MODE", "BACKGROUND")
+FORMAT1_KEYS = REQUIRED_KEYS + ("DITHER",)
+FORMAT2_KEYS = FORMAT1_KEYS + ("TILESET", "TILE", "MAP")
+FORMAT3_KEYS = FORMAT2_KEYS + ("DOUBLEBUFFER", "BOB")
+TILE_KEYS = ("TILESET", "TILE", "MAP")
+
+
+class ScrError(ValueError):
+    """Invalid `.scr` document."""
+
+
+@dataclass(frozen=True)
+class BobInstance:
+    """One placed BOB copy on a format-3 screen."""
+
+    name: str
+    prefab: str
+    source_path: str
+    source_resolved: Optional[Path] = None
+    frame: Optional[str] = None
+    x: int = 0
+    y: int = 0
+    visible: bool = True
+    priority: int = 0
+    opaque: bool = False
+
+    @property
+    def is_atlas(self) -> bool:
+        return self.frame is not None
+
+
+@dataclass(frozen=True)
+class ScreenDoc:
+    """Validated format-1, format-2, or format-3 screen description."""
+
+    name: str
+    mode: str
+    background_kind: str  # "color" | "image"
+    format_version: int = FORMAT_1
+    color: Optional[int] = None
+    image_path: Optional[str] = None  # as written in the .scr
+    image_resolved: Optional[Path] = None
+    dither: str = DEFAULT_DITHER
+    tileset_path: Optional[str] = None
+    tileset_resolved: Optional[Path] = None
+    tile_size: Optional[int] = None
+    map_cells: Optional[tuple[tuple[int, ...], ...]] = None
+    tileset_tile_count: Optional[int] = None
+    source_path: Optional[Path] = None
+    double_buffer: bool = True
+    bob_instances: tuple[BobInstance, ...] = ()
+
+    @property
+    def gfx_mode(self) -> int:
+        return int(MODES[self.mode]["gfx_mode"])
+
+    @property
+    def color_count(self) -> int:
+        return int(MODES[self.mode]["colors"])
+
+    @property
+    def image_mode(self) -> str:
+        return str(MODES[self.mode]["image_mode"])
+
+    @property
+    def screen_width(self) -> int:
+        return int(MODES[self.mode]["width"])
+
+    @property
+    def screen_height(self) -> int:
+        return int(MODES[self.mode]["height"])
+
+    @property
+    def show_proc(self) -> str:
+        return f"scr_{self.name}_show"
+
+    @property
+    def release_proc(self) -> str:
+        return f"scr_{self.name}_release"
+
+    @property
+    def init_proc(self) -> str:
+        return f"scr_{self.name}_init"
+
+    @property
+    def action_proc(self) -> str:
+        return f"scr_{self.name}_action"
+
+    @property
+    def destroy_proc(self) -> str:
+        return f"scr_{self.name}_destroy"
+
+    @property
+    def screen_id_const(self) -> str:
+        return f"SCR_ID_{self.name}"
+
+    @property
+    def picture_label(self) -> str:
+        return f"scr_{self.name}_pic"
+
+    @property
+    def tileset_label(self) -> str:
+        return f"scr_{self.name}_tiles"
+
+    @property
+    def palette_label(self) -> str:
+        return f"scr_{self.name}_pal"
+
+    @property
+    def map_label(self) -> str:
+        return f"scr_{self.name}_map"
+
+    @property
+    def has_tiles(self) -> bool:
+        return self.tileset_path is not None and self.map_cells is not None
+
+    @property
+    def has_bobs(self) -> bool:
+        return bool(self.bob_instances)
+
+    @property
+    def map_width(self) -> int:
+        if not self.tile_size:
+            return 0
+        return self.screen_width // self.tile_size
+
+    @property
+    def map_height(self) -> int:
+        if not self.tile_size:
+            return 0
+        return self.screen_height // self.tile_size
+
+    def bob_handle(self, instance: BobInstance | str) -> str:
+        name = instance.name if isinstance(instance, BobInstance) else instance
+        return f"scr_{self.name}_bob_{name}"
+
+
+def parse_rgb4(text: str, line_no: int) -> int:
+    """Parse an Amiga RGB4 color (`$0RGB`, `$RGB`, `0x0RGB`, or decimal)."""
+    raw = text.strip()
+    try:
+        if raw.startswith("$"):
+            value = int(raw[1:], 16)
+        elif raw.lower().startswith("0x"):
+            value = int(raw, 16)
+        else:
+            value = int(raw, 10)
+    except ValueError as exc:
+        raise ScrError(f"line {line_no}: invalid COLOR value {text!r}") from exc
+    if value < 0 or value > 0xFFF:
+        raise ScrError(
+            f"line {line_no}: COLOR must be an Amiga RGB4 value $000..$FFF (got {text!r})"
+        )
+    return value
+
+
+def _strip_comment(line: str) -> str:
+    in_string = False
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if ch == '"':
+            in_string = not in_string
+        elif not in_string and ch == "/" and i + 1 < len(line) and line[i + 1] == "/":
+            return line[:i]
+        i += 1
+    return line
+
+
+def map_size_for_tile(tile: int) -> tuple[int, int]:
+    """Return (columns, rows) for a 320x256 lores map."""
+    return (320 // tile, 256 // tile)
+
+
+def empty_map(tile: int) -> tuple[tuple[int, ...], ...]:
+    """Return an all-empty maze for the given tile size."""
+    cols, rows = map_size_for_tile(tile)
+    return tuple(tuple(0 for _ in range(cols)) for _ in range(rows))
+
+
+def _image_size(path: Path) -> tuple[int, int]:
+    suffix = path.suffix.lower()
+    try:
+        if suffix in {".iff", ".ilbm", ".lbm"}:
+            from tools.iff_importer import parse_iff_ilbm
+
+            ilbm = parse_iff_ilbm(str(path))
+            return int(ilbm.width), int(ilbm.height)
+        from PIL import Image
+
+        with Image.open(path) as img:
+            return int(img.size[0]), int(img.size[1])
+    except Exception as exc:  # noqa: BLE001 — surface decode failures as ScrError
+        raise ScrError(f"failed to read tileset image {path}: {exc}") from exc
+
+
+def _resolve_asset(
+    rel: str,
+    *,
+    base_dir: Path,
+    source: Optional[Path],
+    line_no: int,
+    kind: str,
+) -> Path:
+    suffix = Path(rel).suffix.lower()
+    if suffix not in IMAGE_SUFFIXES:
+        raise ScrError(
+            f"line {line_no}: {kind} must be PNG or IFF "
+            f"({', '.join(sorted(IMAGE_SUFFIXES))}); got {rel!r}"
+        )
+    resolved = (base_dir / rel).resolve()
+    if source is not None and not resolved.is_file():
+        raise ScrError(f"line {line_no}: {kind.lower()} not found: {resolved}")
+    return resolved
+
+
+def _resolve_bob_source(
+    rel: str,
+    *,
+    base_dir: Path,
+    source: Optional[Path],
+    line_no: int,
+    atlas: bool,
+) -> Path:
+    suffix = Path(rel).suffix.lower()
+    allowed = ATLAS_SUFFIXES if atlas else IMAGE_SUFFIXES
+    kind = "atlas XML" if atlas else "PNG or IFF"
+    if suffix not in allowed:
+        raise ScrError(
+            f"line {line_no}: BOB FROM must be {kind} "
+            f"({', '.join(sorted(allowed))}); got {rel!r}"
+        )
+    resolved = (base_dir / rel).resolve()
+    if source is not None and not resolved.is_file():
+        raise ScrError(f"line {line_no}: BOB source not found: {resolved}")
+    return resolved
+
+
+def _parse_yes_no(text: str, line_no: int, key: str) -> bool:
+    value = text.strip().lower()
+    if value not in YES_NO:
+        raise ScrError(f"line {line_no}: {key} must be yes or no (got {text!r})")
+    return YES_NO[value]
+
+
+def parse_bob_line(
+    value: str,
+    line_no: int,
+    *,
+    base_dir: Path,
+    source: Optional[Path],
+    width: int,
+    height: int,
+) -> BobInstance:
+    """Parse one FORMAT 3 BOB record."""
+    match = _BOB_RE.match(value.strip())
+    if not match:
+        raise ScrError(
+            f"line {line_no}: BOB must be "
+            'NAME PREFAB label FROM "path" [FRAME name] X n Y n '
+            "[VISIBLE yes|no] [PRIORITY n] [OPAQUE yes|no]"
+        )
+    name = match.group(1)
+    prefab = match.group(2)
+    source_path = match.group(3)
+    frame = match.group(4) or match.group(5)
+    x = int(match.group(6), 10)
+    y = int(match.group(7), 10)
+    visible = True if match.group(8) is None else _parse_yes_no(match.group(8), line_no, "VISIBLE")
+    priority = 0 if match.group(9) is None else int(match.group(9), 10)
+    opaque = False if match.group(10) is None else _parse_yes_no(match.group(10), line_no, "OPAQUE")
+    atlas = Path(source_path).suffix.lower() in ATLAS_SUFFIXES
+    if atlas and not frame:
+        raise ScrError(f"line {line_no}: atlas BOB needs FRAME <name>")
+    if frame and not atlas:
+        raise ScrError(f"line {line_no}: FRAME is valid only with an atlas XML FROM path")
+    if x < 0 or y < 0 or x >= width or y >= height:
+        raise ScrError(
+            f"line {line_no}: BOB {name} origin {x},{y} is outside the {width}x{height} screen"
+        )
+    resolved = _resolve_bob_source(
+        source_path,
+        base_dir=base_dir,
+        source=source,
+        line_no=line_no,
+        atlas=atlas,
+    )
+    return BobInstance(
+        name=name,
+        prefab=prefab,
+        source_path=source_path,
+        source_resolved=resolved,
+        frame=frame,
+        x=x,
+        y=y,
+        visible=visible,
+        priority=priority,
+        opaque=opaque,
+    )
+
+
+def format_bob_line(instance: BobInstance) -> str:
+    """Serialize one BOB instance to a `.scr` line."""
+    parts = [
+        f"BOB {instance.name}",
+        f"PREFAB {instance.prefab}",
+        f'FROM "{instance.source_path}"',
+    ]
+    if instance.frame:
+        frame = instance.frame
+        if re.search(r"\s", frame) or '"' in frame:
+            parts.append(f'FRAME "{frame}"')
+        else:
+            parts.append(f"FRAME {frame}")
+    parts.extend(
+        [
+            f"X {instance.x}",
+            f"Y {instance.y}",
+            f"VISIBLE {'yes' if instance.visible else 'no'}",
+            f"PRIORITY {instance.priority}",
+            f"OPAQUE {'yes' if instance.opaque else 'no'}",
+        ]
+    )
+    return " ".join(parts)
+
+
+def unique_bob_name(prefab: str, existing: Sequence[str]) -> str:
+    """Return a unique HAS identifier based on a prefab label."""
+    stem = prefab if _NAME_RE.match(prefab) else "bob"
+    if stem not in existing:
+        return stem
+    index = 2
+    while f"{stem}_{index}" in existing:
+        index += 1
+    return f"{stem}_{index}"
+
+
+def parse_scr_text(text: str, source_path: Optional[Path] = None) -> ScreenDoc:
+    """Parse and validate format-1, format-2, or format-3 `.scr` text."""
+    fields: dict[str, tuple[str, int]] = {}
+    map_rows: list[tuple[int, ...]] = []
+    bob_values: list[tuple[str, int]] = []
+    map_started = False
+    map_line = 0
+
+    for line_no, raw in enumerate(text.splitlines(), start=1):
+        stripped = _strip_comment(raw).strip()
+        if not stripped:
+            continue
+        if map_started:
+            if not _MAP_ROW_RE.match(stripped):
+                raise ScrError(
+                    f"line {line_no}: MAP rows must be space-separated integers"
+                )
+            map_rows.append(tuple(int(part, 10) for part in stripped.split()))
+            continue
+        match = _LINE_RE.match(stripped)
+        if not match:
+            raise ScrError(f"line {line_no}: expected KEY value, got {stripped!r}")
+        key = match.group(1).upper()
+        value = match.group(2).strip()
+        if key == "MAP":
+            if key in fields:
+                raise ScrError(f"line {line_no}: duplicate key MAP")
+            if value:
+                raise ScrError(f"line {line_no}: MAP starts a block; put cells on the following lines")
+            fields[key] = ("", line_no)
+            map_started = True
+            map_line = line_no
+            continue
+        if key == "BOB":
+            if not value:
+                raise ScrError(f"line {line_no}: BOB needs a value")
+            bob_values.append((value, line_no))
+            continue
+        if key not in FORMAT3_KEYS:
+            raise ScrError(f"line {line_no}: unknown key {match.group(1)!r}")
+        if key in fields:
+            raise ScrError(f"line {line_no}: duplicate key {key}")
+        if not value:
+            raise ScrError(f"line {line_no}: {key} needs a value")
+        fields[key] = (value, line_no)
+
+    missing = [key for key in REQUIRED_KEYS if key not in fields]
+    if missing:
+        raise ScrError("missing required key(s): " + ", ".join(missing))
+
+    name, name_line = fields["SCREEN"]
+    if not _NAME_RE.match(name):
+        raise ScrError(
+            f"line {name_line}: SCREEN name must be a HAS identifier (got {name!r})"
+        )
+
+    format_text, format_line = fields["FORMAT"]
+    try:
+        format_version = int(format_text, 10)
+    except ValueError as exc:
+        raise ScrError(
+            f"line {format_line}: FORMAT must be {FORMAT_1}, {FORMAT_2}, or {FORMAT_3}"
+        ) from exc
+    if format_version not in FORMAT_VERSIONS:
+        raise ScrError(
+            f"line {format_line}: unsupported FORMAT {format_version} "
+            f"(only {FORMAT_1}, {FORMAT_2}, and {FORMAT_3} are defined)"
+        )
+
+    present_tile_keys = [key for key in TILE_KEYS if key in fields]
+    if format_version == FORMAT_1:
+        extra = present_tile_keys + (["DOUBLEBUFFER"] if "DOUBLEBUFFER" in fields else [])
+        if bob_values:
+            extra.append("BOB")
+        if extra:
+            raise ScrError(
+                "FORMAT 1 does not allow "
+                + ", ".join(extra)
+                + "; use FORMAT 2 for a tileset maze or FORMAT 3 for BOBs"
+            )
+    elif format_version == FORMAT_2:
+        extra = (["DOUBLEBUFFER"] if "DOUBLEBUFFER" in fields else [])
+        if bob_values:
+            extra.append("BOB")
+        if extra:
+            raise ScrError(
+                "FORMAT 2 does not allow "
+                + ", ".join(extra)
+                + "; use FORMAT 3 for BOBs or DOUBLEBUFFER"
+            )
+        missing_tiles = [key for key in TILE_KEYS if key not in fields]
+        if missing_tiles:
+            raise ScrError(
+                "FORMAT 2 missing required key(s): " + ", ".join(missing_tiles)
+            )
+    else:
+        if present_tile_keys and len(present_tile_keys) != len(TILE_KEYS):
+            missing_tiles = [key for key in TILE_KEYS if key not in fields]
+            raise ScrError(
+                "FORMAT 3 tiles need TILESET, TILE, and MAP together; missing "
+                + ", ".join(missing_tiles)
+            )
+
+    mode, mode_line = fields["MODE"]
+    if mode not in MODES:
+        raise ScrError(
+            f"line {mode_line}: MODE must be {MODE_LORES} or {MODE_HIRES} (got {mode!r})"
+        )
+
+    background, bg_line = fields["BACKGROUND"]
+    color_match = _COLOR_RE.match(background)
+    image_match = _IMAGE_RE.match(background)
+    dither = DEFAULT_DITHER
+    if "DITHER" in fields:
+        dither_text, dither_line = fields["DITHER"]
+        dither = dither_text.lower()
+        if dither not in DITHERS:
+            raise ScrError(
+                f"line {dither_line}: DITHER must be none, fs, or ordered (got {dither_text!r})"
+            )
+
+    source = Path(source_path).resolve() if source_path is not None else None
+    base_dir = source.parent if source is not None else Path.cwd()
+    width = int(MODES[mode]["width"])
+    height = int(MODES[mode]["height"])
+
+    double_buffer = True
+    if format_version == FORMAT_3 and "DOUBLEBUFFER" in fields:
+        db_text, db_line = fields["DOUBLEBUFFER"]
+        double_buffer = _parse_yes_no(db_text, db_line, "DOUBLEBUFFER")
+
+    tileset_path = None
+    tileset_resolved = None
+    tile_size = None
+    map_cells = None
+    tileset_tile_count = None
+    wants_tiles = format_version == FORMAT_2 or (
+        format_version == FORMAT_3 and bool(present_tile_keys)
+    )
+
+    if wants_tiles:
+        tile_format = "FORMAT 2" if format_version == FORMAT_2 else "FORMAT 3"
+        if mode != MODE_LORES:
+            raise ScrError(
+                f"line {mode_line}: {tile_format} tiles require MODE {MODE_LORES}"
+            )
+        if image_match:
+            raise ScrError(
+                f"line {bg_line}: {tile_format} tiles require BACKGROUND COLOR"
+            )
+        tileset_text, tileset_line = fields["TILESET"]
+        tileset_match = _TILESET_RE.match(tileset_text)
+        if not tileset_match:
+            raise ScrError(
+                f'line {tileset_line}: TILESET must be a quoted path, e.g. TILESET "assets/tiles.png"'
+            )
+        tileset_path = tileset_match.group(1)
+        tileset_resolved = _resolve_asset(
+            tileset_path,
+            base_dir=base_dir,
+            source=source,
+            line_no=tileset_line,
+            kind="TILESET",
+        )
+        tile_text, tile_line = fields["TILE"]
+        try:
+            tile_size = int(tile_text, 10)
+        except ValueError as exc:
+            raise ScrError(f"line {tile_line}: TILE must be 16 or 32") from exc
+        if tile_size not in TILE_SIZES:
+            raise ScrError(
+                f"line {tile_line}: TILE must be 16 or 32 (got {tile_text!r})"
+            )
+        if not map_rows:
+            raise ScrError(f"line {map_line}: MAP needs at least one row of cells")
+        cols, rows = map_size_for_tile(tile_size)
+        if len(map_rows) != rows:
+            raise ScrError(
+                f"line {map_line}: MAP must have {rows} rows for TILE {tile_size} "
+                f"(got {len(map_rows)})"
+            )
+        for row_index, row in enumerate(map_rows):
+            if len(row) != cols:
+                raise ScrError(
+                    f"MAP row {row_index + 1} must have {cols} cells for TILE {tile_size} "
+                    f"(got {len(row)})"
+                )
+        if source is not None and tileset_resolved.is_file():
+            tile_w, tile_h = _image_size(tileset_resolved)
+            if tile_w % tile_size or tile_h % tile_size:
+                raise ScrError(
+                    f"line {tileset_line}: TILESET size {tile_w}x{tile_h} is not a "
+                    f"multiple of TILE {tile_size}"
+                )
+            tileset_tile_count = (tile_w // tile_size) * (tile_h // tile_size)
+            if tileset_tile_count < 1:
+                raise ScrError(f"line {tileset_line}: TILESET contains no tiles")
+            for row in map_rows:
+                for cell in row:
+                    if cell > tileset_tile_count:
+                        raise ScrError(
+                            f"MAP cell {cell} is outside the tileset "
+                            f"(valid empty=0, tiles=1..{tileset_tile_count})"
+                        )
+        map_cells = tuple(map_rows)
+
+    bob_instances: list[BobInstance] = []
+    seen_bobs: set[str] = set()
+    if bob_values and format_version != FORMAT_3:
+        raise ScrError("BOB records require FORMAT 3")
+    for value, line_no in bob_values:
+        instance = parse_bob_line(
+            value,
+            line_no,
+            base_dir=base_dir,
+            source=source,
+            width=width,
+            height=height,
+        )
+        if instance.name in seen_bobs:
+            raise ScrError(f"line {line_no}: duplicate BOB name {instance.name!r}")
+        seen_bobs.add(instance.name)
+        bob_instances.append(instance)
+
+    common = dict(
+        name=name,
+        mode=mode,
+        format_version=format_version,
+        dither=DEFAULT_DITHER,
+        tileset_path=tileset_path,
+        tileset_resolved=tileset_resolved,
+        tile_size=tile_size,
+        map_cells=map_cells,
+        tileset_tile_count=tileset_tile_count,
+        source_path=source,
+        double_buffer=double_buffer,
+        bob_instances=tuple(bob_instances),
+    )
+
+    if color_match:
+        if "DITHER" in fields:
+            raise ScrError(
+                f"line {fields['DITHER'][1]}: DITHER applies only to BACKGROUND IMAGE"
+            )
+        return ScreenDoc(
+            background_kind="color",
+            color=parse_rgb4(color_match.group(1), bg_line),
+            **common,
+        )
+
+    if image_match:
+        rel = image_match.group(1)
+        resolved = _resolve_asset(
+            rel,
+            base_dir=base_dir,
+            source=source,
+            line_no=bg_line,
+            kind="BACKGROUND IMAGE",
+        )
+        return ScreenDoc(
+            background_kind="image",
+            image_path=rel,
+            image_resolved=resolved,
+            dither=dither,
+            source_path=source,
+            format_version=format_version,
+            name=name,
+            mode=mode,
+            double_buffer=double_buffer,
+            bob_instances=tuple(bob_instances),
+        )
+
+    raise ScrError(
+        f"line {bg_line}: BACKGROUND must be COLOR <rgb4> or IMAGE \"<path>\""
+    )
+
+
+def load_scr(path: Path) -> ScreenDoc:
+    """Read and validate a `.scr` file."""
+    scr_path = Path(path)
+    if scr_path.suffix.lower() != ".scr":
+        raise ScrError(f"expected a .scr file, got {scr_path.name}")
+    try:
+        text = scr_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ScrError(f"failed to read {scr_path}: {exc}") from exc
+    if text.startswith("\ufeff"):
+        raise ScrError(f"{scr_path}: UTF-8 BOM is not allowed")
+    return parse_scr_text(text, scr_path)
+
+
+def dump_scr(doc: ScreenDoc) -> str:
+    """Serialize a validated screen document back to `.scr` text."""
+    lines = [
+        f"SCREEN {doc.name}",
+        f"FORMAT {doc.format_version}",
+        f"MODE {doc.mode}",
+    ]
+    if doc.background_kind == "color":
+        color = 0 if doc.color is None else doc.color
+        lines.append(f"BACKGROUND COLOR ${color:03X}")
+    else:
+        path = doc.image_path or ""
+        lines.append(f'BACKGROUND IMAGE "{path}"')
+        if doc.dither != DEFAULT_DITHER:
+            lines.append(f"DITHER {doc.dither}")
+    if doc.format_version == FORMAT_3:
+        lines.append(f"DOUBLEBUFFER {'yes' if doc.double_buffer else 'no'}")
+        for instance in doc.bob_instances:
+            lines.append(format_bob_line(instance))
+    if doc.has_tiles:
+        lines.append(f'TILESET "{doc.tileset_path}"')
+        lines.append(f"TILE {doc.tile_size}")
+        lines.append("MAP")
+        assert doc.map_cells is not None
+        for row in doc.map_cells:
+            lines.append(" ".join(str(cell) for cell in row))
+    lines.append("")
+    return "\n".join(lines)
+
+
+def default_output_path(scr_path: Path, doc: ScreenDoc) -> Path:
+    """`build/screens/<name>.has` beside the `.scr` file."""
+    return Path(scr_path).resolve().parent / "build" / "screens" / f"{doc.name}.has"
+
+
+def codebehind_path(scr_path: Path) -> Path:
+    """User-owned companion HAS next to the `.scr` (`mine_room.scr` → `mine_room.has`)."""
+    return Path(scr_path).with_suffix(".has")
+
+
+def ids_include_for_companion(scr_path: Path) -> str:
+    """`#include` path from the companion HAS to generated `screen_ids.has`."""
+    scr_path = Path(scr_path)
+    if scr_path.parent.name == "assets":
+        return "../build/screens/screen_ids.has"
+    return "build/screens/screen_ids.has"
+
+
+def codebehind_has(name: str, include_ids: str) -> str:
+    """Return the user-owned init/action/destroy HAS for one screen."""
+    if not _NAME_RE.match(name):
+        raise ScrError(f"SCREEN name must be a HAS identifier (got {name!r})")
+    show = f"scr_{name}_show"
+    init = f"scr_{name}_init"
+    action = f"scr_{name}_action"
+    destroy = f"scr_{name}_destroy"
+    lines = [
+        f"// Code behind {name}.scr. Safe to edit.",
+        "// init paints the .scr screen; add your own setup after that.",
+        "// action runs once per frame while this screen is current.",
+        "// destroy releases anything init created.",
+        "",
+        "#pragma lockreg(a5);",
+        "",
+        f'#include "{include_ids}";',
+        "",
+        f"extern func {show}() -> int;",
+        "",
+        f"public {init};",
+        f"public {action};",
+        f"public {destroy};",
+        "",
+        f"code scr_{name}_code:",
+        "",
+        f"    proc {init}() -> int",
+        "    {",
+        f"        return {show}();",
+        "    }",
+        "",
+        f"    proc {action}() -> int",
+        "    {",
+        "        // TODO: keyboard, mouse, and other events for this screen.",
+        f"        // Return 0 to stay. Return SCR_ID_{name} to switch screens.",
+        "        return 0;",
+        "    }",
+        "",
+        f"    proc {destroy}() -> int",
+        "    {",
+        "        return 0;",
+        "    }",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def ensure_codebehind(scr_path: Path) -> Path:
+    """Write the companion HAS only when it does not already exist."""
+    scr_path = Path(scr_path)
+    dest = codebehind_path(scr_path)
+    if dest.is_file():
+        return dest
+    doc = load_scr(scr_path)
+    dest.write_text(
+        codebehind_has(doc.name, ids_include_for_companion(scr_path)),
+        encoding="utf-8",
+    )
+    return dest
+
+
+def collect_project_screens(project_root: Path) -> list[ScreenDoc]:
+    """Load unique `*.scr` and `assets/*.scr` documents, sorted by SCREEN name."""
+    root = Path(project_root).resolve()
+    paths = sorted(root.glob("*.scr")) + sorted((root / "assets").glob("*.scr"))
+    docs: list[ScreenDoc] = []
+    seen: dict[str, Path] = {}
+    stems: dict[str, Path] = {}
+    for path in paths:
+        doc = load_scr(path)
+        if path.stem in stems:
+            raise ScrError(
+                f"duplicate screen file stem {path.stem!r}: {stems[path.stem]} and {path}"
+            )
+        if doc.name in seen:
+            raise ScrError(
+                f"duplicate screen name {doc.name!r}: {seen[doc.name]} and {path}"
+            )
+        stems[path.stem] = path
+        seen[doc.name] = path
+        docs.append(doc)
+    docs.sort(key=lambda item: item.name)
+    return docs
+
+
+def export_screen_ids(docs: Sequence[ScreenDoc]) -> str:
+    """Return generated HAS constants for screen ids. Ids start at 1."""
+    lines = [
+        "// Generated screen ids. Do not edit; regenerate with has-scr-export --dispatch.",
+        "// HAS consts are file-local, so companions and the dispatcher include this file.",
+        "",
+    ]
+    for index, doc in enumerate(docs, start=1):
+        lines.append(f"const {doc.screen_id_const} = {index};")
+    if docs:
+        lines.append("")
+    return "\n".join(lines)
+
+
+def export_dispatch(docs: Sequence[ScreenDoc]) -> str:
+    """Return generated dispatcher HAS that maps ids onto init/action/destroy."""
+    lines = [
+        "// Generated screen dispatcher. Do not edit; regenerate with has-scr-export --dispatch.",
+        "",
+        "#pragma lockreg(a5);",
+        "",
+        '#include "screen_ids.has";',
+        "",
+    ]
+    for doc in docs:
+        lines.append(f"extern func {doc.init_proc}() -> int;")
+        lines.append(f"extern func {doc.action_proc}() -> int;")
+        lines.append(f"extern func {doc.destroy_proc}() -> int;")
+        lines.append(f"extern func {doc.release_proc}() -> int;")
+    if docs:
+        lines.append("")
+    lines.extend(
+        [
+            "public ScreenDispatchFirst;",
+            "public ScreenDispatchInit;",
+            "public ScreenDispatchAction;",
+            "public ScreenDispatchDestroy;",
+            "",
+            "code screen_dispatch:",
+            "",
+            "    proc ScreenDispatchFirst() -> int",
+            "    {",
+        ]
+    )
+    if docs:
+        lines.append(f"        return {docs[0].screen_id_const};")
+    else:
+        lines.append("        return 0;")
+    lines.extend(
+        [
+            "    }",
+            "",
+            "    proc ScreenDispatchInit(id: int) -> int",
+            "    {",
+        ]
+    )
+    if not docs:
+        lines.extend(
+            [
+                "        if (id != 0) {",
+                "            return -1;",
+                "        }",
+                "        return 0;",
+            ]
+        )
+    else:
+        for doc in docs:
+            lines.extend(
+                [
+                    f"        if (id == {doc.screen_id_const}) {{",
+                    f"            return {doc.init_proc}();",
+                    "        }",
+                ]
+            )
+        lines.append("        return -1;")
+    lines.extend(
+        [
+            "    }",
+            "",
+            "    proc ScreenDispatchAction(id: int) -> int",
+            "    {",
+        ]
+    )
+    if not docs:
+        lines.extend(
+            [
+                "        if (id != 0) {",
+                "            return -1;",
+                "        }",
+                "        return 0;",
+            ]
+        )
+    else:
+        for doc in docs:
+            lines.extend(
+                [
+                    f"        if (id == {doc.screen_id_const}) {{",
+                    f"            return {doc.action_proc}();",
+                    "        }",
+                ]
+            )
+        lines.append("        return -1;")
+    lines.extend(
+        [
+            "    }",
+            "",
+            "    proc ScreenDispatchDestroy(id: int) -> int",
+            "    {",
+        ]
+    )
+    if not docs:
+        lines.extend(
+            [
+                "        if (id != 0) {",
+                "            return -1;",
+                "        }",
+                "        return 0;",
+            ]
+        )
+    else:
+        lines.append("        var result: int;")
+        lines.append("")
+        for doc in docs:
+            lines.extend(
+                [
+                    f"        if (id == {doc.screen_id_const}) {{",
+                    f"            result = {doc.destroy_proc}();",
+                    "            if (result < 0) {",
+                    "                return result;",
+                    "            }",
+                    f"            return {doc.release_proc}();",
+                    "        }",
+                ]
+            )
+        lines.append("        return -1;")
+    lines.extend(["    }", ""])
+    return "\n".join(lines)
+
+
+def write_dispatch(project_root: Path, output_path: Path) -> Path:
+    """Write `screen_dispatch.has` and sibling `screen_ids.has`."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    docs = collect_project_screens(project_root)
+    ids_path = output_path.parent / "screen_ids.has"
+    ids_path.write_text(export_screen_ids(docs), encoding="utf-8")
+    output_path.write_text(export_dispatch(docs), encoding="utf-8")
+    return output_path
+
+
+def _rel_to_output(path: Path, output_path: Path) -> str:
+    rel = os.path.relpath(path, start=output_path.parent)
+    return Path(rel).as_posix()
+
+
+def _import_path_for_output(doc: ScreenDoc, output_path: Path) -> str:
+    if doc.image_resolved is None:
+        raise ScrError("image screen is missing a resolved path")
+    return _rel_to_output(doc.image_resolved, output_path)
+
+
+def _flat_map(cells: Sequence[Sequence[int]]) -> list[int]:
+    flat: list[int] = []
+    for row in cells:
+        flat.extend(int(cell) for cell in row)
+    return flat
+
+
+def _project_root_for_doc(doc: ScreenDoc) -> Optional[Path]:
+    if doc.source_path is None:
+        return None
+    parent = doc.source_path.parent
+    if parent.name == "assets":
+        return parent.parent
+    return parent
+
+
+def _parse_registry_imports(root: Path) -> list[tuple[str, str, str, str]]:
+    path = root / "rozgefac_assets.has"
+    if not path.is_file():
+        return []
+    entries: list[tuple[str, str, str, str]] = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        match = _IMPORT_RE.match(raw)
+        if not match:
+            continue
+        entries.append((match.group(1), match.group(2), match.group(3), match.group(4).strip()))
+    return entries
+
+
+def _option_flag(options: str, name: str, default: bool) -> bool:
+    for token in options.split():
+        if token == name:
+            return True
+        if token.startswith(name + "="):
+            value = token.split("=", 1)[1].strip().strip('"').lower()
+            if value in {"1", "true", "yes", "on"}:
+                return True
+            if value in {"0", "false", "no", "off"}:
+                return False
+    return default
+
+
+def prefab_palette_label(doc: ScreenDoc, instance: BobInstance) -> str:
+    """Return the HAS palette label for one placed prefab."""
+    if not instance.is_atlas:
+        return f"{instance.prefab}_palette"
+    root = _project_root_for_doc(doc)
+    if root is not None:
+        source = instance.source_resolved
+        for kind, rel, label, options in _parse_registry_imports(root):
+            if kind != "atlas":
+                continue
+            candidate = (root / rel).resolve()
+            if source is not None and candidate == source:
+                if _option_flag(options, "shared_palette", True):
+                    return f"{label}_palette"
+                return f"{instance.prefab}_palette"
+            if Path(rel).name == Path(instance.source_path).name:
+                if _option_flag(options, "shared_palette", True):
+                    return f"{label}_palette"
+                return f"{instance.prefab}_palette"
+    # Default atlas imports share one palette named after the atlas label.
+    # Without a registry, fall back to the frame palette symbol.
+    return f"{instance.prefab}_palette"
+
+
+def _sorted_bobs(doc: ScreenDoc) -> list[BobInstance]:
+    indexed = list(enumerate(doc.bob_instances))
+    indexed.sort(key=lambda item: (item[1].priority, item[0]))
+    return [item[1] for item in indexed]
+
+
+def _emit_bob_paste(doc: ScreenDoc, lines: list[str]) -> None:
+    for instance in _sorted_bobs(doc):
+        if not instance.visible:
+            continue
+        mode = 0 if instance.opaque else 1
+        handle = doc.bob_handle(instance)
+        lines.append(
+            f"        call PasteBob({handle}, {instance.x}, {instance.y}, {mode});"
+        )
+
+
+def export_has(doc: ScreenDoc, output_path: Path) -> str:
+    """Return generated HAS for one screen. The result contains no frame loop."""
+    output_path = Path(output_path)
+    lines = [
+        f"// Generated from {doc.source_path.name if doc.source_path else doc.name + '.scr'}",
+        "// Screen document export. Do not edit; regenerate with has-scr-export.",
+        "// The game main module owns TakeSystem, the frame loop, and ReleaseSystem.",
+        "",
+        "#pragma lockreg(a5);",
+        "",
+    ]
+    if doc.background_kind == "image":
+        import_path = _import_path_for_output(doc, output_path)
+        lines.append(
+            f'#import image "{import_path}" as {doc.picture_label} '
+            f"mode={doc.image_mode} dither={doc.dither};"
+        )
+        lines.append("")
+    if doc.has_tiles:
+        if doc.tileset_resolved is None or doc.tile_size is None or doc.map_cells is None:
+            raise ScrError("tiled screen is missing tileset or map data")
+        tileset_rel = _rel_to_output(doc.tileset_resolved, output_path)
+        lines.append(
+            f'#import palette "{tileset_rel}" as {doc.palette_label} '
+            f"colors={TILESET_COLORS} dither=none;"
+        )
+        lines.append(
+            f'#import tileset "{tileset_rel}" as {doc.tileset_label} '
+            f"tile_w={doc.tile_size} tile_h={doc.tile_size} planes={TILESET_PLANES} "
+            f"match_palette={doc.palette_label};"
+        )
+        lines.append("")
+        flat = _flat_map(doc.map_cells)
+        values = ", ".join(str(cell) for cell in flat)
+        lines.extend(
+            [
+                f"data scr_{doc.name}_data:",
+                f"    {doc.map_label}.w[{len(flat)}] = {{{values}}}",
+                "",
+            ]
+        )
+
+    if doc.has_bobs:
+        seen_extern: set[str] = set()
+        for instance in doc.bob_instances:
+            if instance.prefab not in seen_extern:
+                lines.append(f"extern var {instance.prefab}: int;")
+                seen_extern.add(instance.prefab)
+            palette = prefab_palette_label(doc, instance)
+            if palette not in seen_extern:
+                lines.append(f"extern var {palette}: int;")
+                seen_extern.add(palette)
+        lines.append("")
+        lines.append(f"bss scr_{doc.name}_bobs:")
+        for instance in doc.bob_instances:
+            handle = doc.bob_handle(instance)
+            lines.append(f"    {handle}.l: 1")
+        lines.append("")
+        for instance in doc.bob_instances:
+            lines.append(f"public {doc.bob_handle(instance)};")
+        lines.append("")
+
+    both = doc.double_buffer or doc.format_version != FORMAT_3
+    color_proc = "ScrShowColor" if both else "ScrShowColorOnce"
+    picture_proc = "ScrShowPicture" if both else "ScrShowPictureOnce"
+    tiles_proc = "ScrShowTiles" if both else "ScrShowTilesOnce"
+
+    lines.append("extern func ScrSetMode(mode: int) -> int;")
+    if doc.background_kind == "color":
+        lines.append(f"extern func {color_proc}(rgb: int) -> int;")
+    else:
+        lines.append(
+            f"extern func {picture_proc}(pic: ptr, palette: ptr, color_count: int) -> int;"
+        )
+    if doc.has_tiles:
+        lines.append(
+            f"extern func {tiles_proc}(palette: ptr, color_count: int, tileset: ptr, "
+            "map: ptr, tile: int, map_w: int, map_h: int, planes: int) -> int;"
+        )
+    if doc.has_bobs:
+        lines.extend(
+            [
+                "extern func LoadPalette(palette: ptr, count: int) -> int;",
+                "extern func CreateBob(descriptor_ptr: int, save_background: int) -> int;",
+                "extern func PasteBob(handle: int, x: int, y: int, mode: int) -> void;",
+                "extern func DestroyBob(handle: int) -> void;",
+            ]
+        )
+        if doc.double_buffer:
+            lines.append("extern func SwapScreen() -> int;")
+    lines.extend(
+        [
+            "",
+            f"public {doc.show_proc};",
+            f"public {doc.release_proc};",
+            "",
+            f"code scr_{doc.name}:",
+            f"    proc {doc.show_proc}() -> int {{",
+            f"        if (ScrSetMode({doc.gfx_mode}) < 0) {{",
+            "            return -1;",
+            "        }",
+        ]
+    )
+
+    needs_tail = doc.has_bobs or (doc.format_version == FORMAT_3 and not doc.double_buffer)
+    if doc.has_tiles:
+        color = 0 if doc.color is None else doc.color
+        lines.extend(
+            [
+                f"        if ({color_proc}(${color:03X}) < 0) {{",
+                "            return -1;",
+                "        }",
+            ]
+        )
+        tile_call = (
+            f"{tiles_proc}(&{doc.palette_label}, {TILESET_COLORS}, "
+            f"&{doc.tileset_label}, &{doc.map_label}, {doc.tile_size}, "
+            f"{doc.map_width}, {doc.map_height}, {TILESET_PLANES})"
+        )
+        if needs_tail:
+            lines.extend(
+                [
+                    f"        if ({tile_call} < 0) {{",
+                    "            return -1;",
+                    "        }",
+                ]
+            )
+        else:
+            lines.append(f"        return {tile_call};")
+    elif doc.background_kind == "color":
+        if needs_tail:
+            lines.extend(
+                [
+                    f"        if ({color_proc}(${doc.color:03X}) < 0) {{",
+                    "            return -1;",
+                    "        }",
+                ]
+            )
+        else:
+            lines.append(f"        return {color_proc}(${doc.color:03X});")
+    else:
+        picture_call = (
+            f"{picture_proc}(&{doc.picture_label}, "
+            f"&{doc.picture_label}_palette, {doc.color_count})"
+        )
+        if needs_tail:
+            lines.extend(
+                [
+                    f"        if ({picture_call} < 0) {{",
+                    "            return -1;",
+                    "        }",
+                ]
+            )
+        else:
+            lines.append(f"        return {picture_call};")
+
+    if doc.has_bobs:
+        if doc.background_kind == "color" and not doc.has_tiles:
+            first = doc.bob_instances[0]
+            palette = prefab_palette_label(doc, first)
+            lines.append(f"        call LoadPalette(&{palette}, {doc.color_count});")
+        for instance in doc.bob_instances:
+            handle = doc.bob_handle(instance)
+            lines.extend(
+                [
+                    f"        {handle} = CreateBob(&{instance.prefab}, 0);",
+                    f"        if ({handle} == -1) {{",
+                    "            return -1;",
+                    "        }",
+                ]
+            )
+        _emit_bob_paste(doc, lines)
+        if doc.double_buffer:
+            lines.append("        call SwapScreen();")
+            _emit_bob_paste(doc, lines)
+            lines.append("        call SwapScreen();")
+        lines.append("        return 0;")
+    elif needs_tail:
+        lines.append("        return 0;")
+
+    lines.extend(
+        [
+            "    }",
+            "",
+            f"    proc {doc.release_proc}() -> int {{",
+        ]
+    )
+    if doc.has_bobs:
+        for instance in doc.bob_instances:
+            handle = doc.bob_handle(instance)
+            lines.append(f"        call DestroyBob({handle});")
+            lines.append(f"        {handle} = 0;")
+    lines.extend(["        return 0;", "    }", ""])
+    return "\n".join(lines)
+
+
+def write_has(doc: ScreenDoc, output_path: Path) -> Path:
+    """Write generated HAS, creating parent directories as needed."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(export_has(doc, output_path), encoding="utf-8")
+    return output_path
+
+
+def _parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="has-scr-export",
+        description="Validate a .scr screen document and export loopless HAS.",
+    )
+    parser.add_argument("screen", nargs="?", help="input .scr file")
+    parser.add_argument(
+        "-o",
+        "--output",
+        help="output .has path (default: <scr-dir>/build/screens/<name>.has)",
+    )
+    parser.add_argument(
+        "--validate",
+        action="store_true",
+        help="validate the .scr file and do not write HAS",
+    )
+    parser.add_argument(
+        "--codebehind-only",
+        action="store_true",
+        help="write the companion <name>.has if missing; do not export show HAS",
+    )
+    parser.add_argument(
+        "--ensure-codebehind",
+        action="store_true",
+        help="write the companion <name>.has if missing, then export show HAS",
+    )
+    parser.add_argument(
+        "--dispatch",
+        action="store_true",
+        help="write screen_dispatch.has and screen_ids.has for a project",
+    )
+    parser.add_argument(
+        "--project-root",
+        default=".",
+        help="project root for --dispatch (default: current directory)",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    args = _parse_args(argv)
+    if args.dispatch:
+        root = Path(args.project_root)
+        output = (
+            Path(args.output)
+            if args.output
+            else root / "build" / "screens" / "screen_dispatch.has"
+        )
+        try:
+            write_dispatch(root, output)
+        except ScrError as exc:
+            print(f"{root}: {exc}", file=sys.stderr)
+            return 1
+        print(output)
+        return 0
+
+    if not args.screen:
+        print("has-scr-export: missing .scr file", file=sys.stderr)
+        return 1
+
+    scr_path = Path(args.screen)
+    try:
+        doc = load_scr(scr_path)
+        if args.codebehind_only:
+            companion = ensure_codebehind(scr_path)
+            print(companion)
+            return 0
+        if args.validate:
+            kind = "tiles" if doc.has_tiles else doc.background_kind
+            extra = f", bobs={len(doc.bob_instances)}" if doc.has_bobs else ""
+            print(f"{scr_path}: OK ({doc.name}, {doc.mode}, {kind}{extra})")
+            return 0
+        if args.ensure_codebehind:
+            ensure_codebehind(scr_path)
+        output = Path(args.output) if args.output else default_output_path(scr_path, doc)
+        write_has(doc, output)
+    except ScrError as exc:
+        print(f"{scr_path}: {exc}", file=sys.stderr)
+        return 1
+    print(output)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

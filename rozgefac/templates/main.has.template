@@ -1,11 +1,40 @@
 // {{PROJECT_NAME}} — RozGEfAC project stub
 // Assets: edit via IDE (rozgefac_assets.has) or #import here.
 // Libs are linked via Makefile / rozgefac.mk.
+// main owns TakeSystem, the VBlank loop, and ReleaseSystem.
+// screen_main.has owns the current screen.
 
 #include "rozgefac_assets.has";
 
+extern func TakeSystem() -> void;
+extern func ReleaseSystem() -> void;
+extern func WaitVBlank() -> void;
+extern func Show() -> void;
+extern func HeapInit() -> void;
+extern func ScreenStart() -> int;
+extern func ScreenFrame() -> int;
+extern func ScreenStop() -> int;
+
 code main:
-    proc main() -> int {
-        // TODO: TakeSystem / game loop / ReleaseSystem
+    asm {
+        jsr TakeSystem
+        jsr main
+        jmp ReleaseSystem
+    }
+
+    proc main() -> int
+    {
+        call HeapInit();
+        if (ScreenStart() < 0) {
+            return -1;
+        }
+        while (1) {
+            call WaitVBlank();
+            call Show();
+            if (ScreenFrame() < 0) {
+                break;
+            }
+        }
+        call ScreenStop();
         return 0;
     }

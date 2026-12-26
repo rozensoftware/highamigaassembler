@@ -34,6 +34,7 @@ from rozgefac.services.asset_registry import (
     unique_label,
 )
 from rozgefac.ui.import_options_form import ImportOptionsForm
+from rozgefac.ui.new_screen_dialog import ScreenConfigForm
 
 
 def _is_under_assets(project_root: Path, path: Path) -> bool:
@@ -68,13 +69,14 @@ class AddAssetDialog(QDialog):
         row = QHBoxLayout()
         row.addWidget(self._source, 1)
         row.addWidget(browse)
-        wrap = QWidget()
-        wrap.setLayout(row)
-        form.addRow("Source file", wrap)
+        self._source_wrap = QWidget()
+        self._source_wrap.setLayout(row)
+        form.addRow("Source file", self._source_wrap)
 
         self._kind = QComboBox()
         for k in IMPORT_KINDS:
             self._kind.addItem(k, k)
+        self._kind.addItem("Screen", "screen")
         form.addRow("Kind", self._kind)
 
         self._label = QLineEdit()
@@ -84,12 +86,21 @@ class AddAssetDialog(QDialog):
         form.addRow("", self._overwrite)
 
         layout.addLayout(form)
+        self._import_form = form
 
         opts_box = QGroupBox("Import options")
         opts_layout = QVBoxLayout(opts_box)
         self._opts = ImportOptionsForm()
         opts_layout.addWidget(self._opts)
         layout.addWidget(opts_box)
+        self._opts_box = opts_box
+
+        self._screen_box = QGroupBox("Screen")
+        screen_layout = QVBoxLayout(self._screen_box)
+        self._screen_form = ScreenConfigForm(self._root)
+        screen_layout.addWidget(self._screen_form)
+        layout.addWidget(self._screen_box)
+        self._screen_box.hide()
 
         self._hint = QLabel("")
         self._hint.setWordWrap(True)
@@ -102,6 +113,7 @@ class AddAssetDialog(QDialog):
             self._on_source_changed(str(initial_source))
         else:
             self._opts.set_kind(str(self._kind.currentData()), apply_defaults=True)
+        self._sync_kind_ui()
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -110,7 +122,40 @@ class AddAssetDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+    def _is_screen_kind(self) -> bool:
+        return str(self._kind.currentData()) == "screen"
+
+    def _sync_kind_ui(self) -> None:
+        screen = self._is_screen_kind()
+        self._source_wrap.setVisible(not screen)
+        self._label.setVisible(not screen)
+        self._overwrite.setVisible(not screen)
+        self._opts_box.setVisible(not screen)
+        self._screen_box.setVisible(screen)
+        source_label = self._import_form.labelForField(self._source_wrap)
+        label_label = self._import_form.labelForField(self._label)
+        if source_label is not None:
+            source_label.setVisible(not screen)
+        if label_label is not None:
+            label_label.setVisible(not screen)
+        self._refresh_hint()
+
     def _refresh_hint(self) -> None:
+        if self._is_screen_kind():
+            source = Path(self._source.text().strip()).expanduser()
+            if source.suffix.lower() == ".scr" and source.is_file():
+                self._hint.setText(
+                    "This .scr is already a screen. Add opens it in the Screen editor."
+                )
+            else:
+                self._hint.setText(
+                    "Creates assets/<name>.scr. Set the mode and background here; "
+                    "a tileset starts an empty format 2 maze you can paint next.\n"
+                    "Screens are exported by the Makefile, not #import in "
+                    "rozgefac_assets.has."
+                )
+            self._overwrite.setEnabled(False)
+            return
         source = Path(self._source.text().strip()).expanduser()
         if source.is_file() and _is_under_assets(self._root, source):
             self._hint.setText(
@@ -153,6 +198,9 @@ class AddAssetDialog(QDialog):
         if self._updating_kind:
             return
         kind = str(self._kind.currentData())
+        self._sync_kind_ui()
+        if kind == "screen":
+            return
         self._opts.set_kind(kind, apply_defaults=True)
         self._sync_atlas_xml()
 
@@ -167,6 +215,11 @@ class AddAssetDialog(QDialog):
         if idx >= 0:
             self._kind.setCurrentIndex(idx)
         self._updating_kind = False
+        self._sync_kind_ui()
+        if kind == "screen":
+            if path.stem:
+                self._screen_form.set_name(path.stem)
+            return
         reg = load_registry(self._root)
         existing = None
         if path.is_file() and _is_under_assets(self._root, path):
@@ -189,7 +242,37 @@ class AddAssetDialog(QDialog):
             self._opts.set_kind(kind, apply_defaults=True)
             self._sync_atlas_xml(path)
 
+    def _accept_screen(self) -> None:
+        source = Path(self._source.text().strip()).expanduser()
+        if source.suffix.lower() == ".scr" and source.is_file():
+            self._added_rel = project_relative(self._root, source)
+            self.accept()
+            return
+        has_root = None
+        try:
+            from rozgefac.services.toolchain import load_app_toolchain
+
+            has_root = load_app_toolchain().resolved_has_root()
+        except Exception:  # noqa: BLE001
+            has_root = None
+        try:
+            dest = self._screen_form.create(
+                overwrite_assets=self._overwrite.isChecked(),
+                has_root=Path(has_root) if has_root else None,
+            )
+        except (ValueError, FileExistsError, FileNotFoundError, OSError) as exc:
+            QMessageBox.warning(self, "Add Asset", str(exc))
+            return
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Add Asset", str(exc))
+            return
+        self._added_rel = project_relative(self._root, dest)
+        self.accept()
+
     def _accept(self) -> None:
+        if self._is_screen_kind():
+            self._accept_screen()
+            return
         source = Path(self._source.text().strip()).expanduser()
         if not source.is_file():
             QMessageBox.warning(self, "Add Asset", f"File not found:\n{source}")
@@ -287,5 +370,8 @@ def run_add_asset(host, *, initial: Path | None = None) -> bool:
         from rozgefac.services.asset_registry import reload_open_assets_has
 
         reload_open_assets_has(host)
+        rel = dlg.added_relative_path()
+        if rel and rel.lower().endswith(".scr") and host.project.root is not None:
+            host.open_document(str((host.project.root / rel).resolve()))
         return True
     return False

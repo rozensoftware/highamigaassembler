@@ -7,6 +7,34 @@ include rozgefac.mk
 
 .PHONY: all clean compile assemble link adf help
 
+ROOT_SCREEN_SRCS := $(wildcard *.scr)
+ASSET_SCREEN_SRCS := $(wildcard assets/*.scr)
+SCREEN_SRCS := $(strip $(ROOT_SCREEN_SRCS) $(ASSET_SCREEN_SRCS))
+SCREEN_HAS := $(strip $(ROOT_SCREEN_SRCS:%.scr=$(BUILD_DIR)/screens/%.has) $(ASSET_SCREEN_SRCS:assets/%.scr=$(BUILD_DIR)/screens/%.has))
+SCREEN_OBJS := $(strip $(ROOT_SCREEN_SRCS:%.scr=$(BUILD_DIR)/screens/%.o) $(ASSET_SCREEN_SRCS:assets/%.scr=$(BUILD_DIR)/screens/%.o))
+SCREEN_CODE_HAS := $(strip $(ROOT_SCREEN_SRCS:%.scr=%.has) $(ASSET_SCREEN_SRCS:assets/%.scr=assets/%.has))
+SCREEN_CODE_OBJS := $(strip $(ROOT_SCREEN_SRCS:%.scr=$(BUILD_DIR)/screens/%_code.o) $(ASSET_SCREEN_SRCS:assets/%.scr=$(BUILD_DIR)/screens/%_code.o))
+SCREEN_DISPATCH_HAS := $(BUILD_DIR)/screens/screen_dispatch.has
+SCREEN_IDS_HAS := $(BUILD_DIR)/screens/screen_ids.has
+SCREEN_DISPATCH_OBJ := $(BUILD_DIR)/screens/screen_dispatch.o
+SCREEN_MAIN := screen_main.has
+SCREEN_MAIN_OBJ := $(BUILD_DIR)/screen_main.o
+SCREEN_RUNTIME_OBJ :=
+SCREEN_TILEMAP_OBJ :=
+SCREEN_BOB_OBJ :=
+ifneq ($(SCREEN_SRCS),)
+	SCREEN_RUNTIME_OBJ := $(BUILD_DIR)/screen_runtime.o
+	ifeq ($(filter $(BUILD_DIR)/tilemap.o,$(LIB_OBJS)),)
+		SCREEN_TILEMAP_OBJ := $(BUILD_DIR)/tilemap.o
+	endif
+	SCREEN_BOB_SCRS := $(shell grep -l -E '^[[:space:]]*BOB[[:space:]]' $(SCREEN_SRCS) 2>/dev/null)
+	ifneq ($(SCREEN_BOB_SCRS),)
+		ifeq ($(filter $(BUILD_DIR)/bob.o,$(LIB_OBJS)),)
+			SCREEN_BOB_OBJ := $(BUILD_DIR)/bob.o
+		endif
+	endif
+endif
+
 all: $(BUILD_DIR) $(EXE_FILE)
 
 # ADF is normally built by RozGEfAC (Run → Run in Emulator) via create_bootable_adf.
@@ -19,8 +47,9 @@ adf: $(EXE_FILE)
 $(BUILD_DIR):
 	@mkdir -p $(BUILD_DIR) 2>/dev/null || true
 	@mkdir -p $(BUILD_DIR)/gen 2>/dev/null || true
+	@mkdir -p $(BUILD_DIR)/screens 2>/dev/null || true
 
-$(EXE_FILE): $(MAIN_OBJ) $(LIB_OBJS)
+$(EXE_FILE): $(MAIN_OBJ) $(SCREEN_OBJS) $(SCREEN_CODE_OBJS) $(SCREEN_DISPATCH_OBJ) $(SCREEN_MAIN_OBJ) $(SCREEN_RUNTIME_OBJ) $(SCREEN_TILEMAP_OBJ) $(SCREEN_BOB_OBJ) $(LIB_OBJS)
 	@echo "Linking -> $(notdir $@)"
 	$(VLINK) $(VLINK_FLAGS) $^ -o $@
 
@@ -32,19 +61,73 @@ $(BUILD_DIR)/%.o: $(LIB_DIR)/%.s | $(BUILD_DIR)
 	@echo "Assembling lib $(notdir $<)"
 	$(VASM) $(VASM_FLAGS) -L $(BUILD_DIR)/$*.lst -o $@ $<
 
-$(ASM_SOURCE): $(MAIN_HAS) rozgefac_assets.has $(wildcard assets/*) | $(BUILD_DIR)
+$(BUILD_DIR)/screens/%.has: %.scr $(HAS_ROOT)/tools/scr_export.py | $(BUILD_DIR)
+	@echo "Exporting $< -> $@"
+	PYTHONPATH=$(PYTHONPATH) $(SCR_EXPORT) "$<" -o "$@" --ensure-codebehind
+
+$(BUILD_DIR)/screens/%.has: assets/%.scr $(HAS_ROOT)/tools/scr_export.py | $(BUILD_DIR)
+	@echo "Exporting $< -> $@"
+	PYTHONPATH=$(PYTHONPATH) $(SCR_EXPORT) "$<" -o "$@" --ensure-codebehind
+
+%.has: %.scr $(HAS_ROOT)/tools/scr_export.py
+	PYTHONPATH=$(PYTHONPATH) $(SCR_EXPORT) "$<" --codebehind-only
+
+assets/%.has: assets/%.scr $(HAS_ROOT)/tools/scr_export.py
+	PYTHONPATH=$(PYTHONPATH) $(SCR_EXPORT) "$<" --codebehind-only
+
+$(SCREEN_DISPATCH_HAS): $(SCREEN_SRCS) $(HAS_ROOT)/tools/scr_export.py | $(BUILD_DIR)
+	@echo "Generating screen dispatcher"
+	PYTHONPATH=$(PYTHONPATH) $(SCR_EXPORT) --dispatch --project-root . -o "$@"
+
+$(SCREEN_IDS_HAS): $(SCREEN_DISPATCH_HAS)
+
+$(BUILD_DIR)/screens/%.s: $(BUILD_DIR)/screens/%.has | $(BUILD_DIR)
+	@echo "Compiling $(notdir $<) -> $(notdir $@)"
+	PYTHONPATH=$(PYTHONPATH) $(HASC) $(HASC_FLAGS) "$(abspath $<)" -o "$(abspath $@)"
+
+$(BUILD_DIR)/screens/%_code.s: %.has $(SCREEN_IDS_HAS) | $(BUILD_DIR)
+	@echo "Compiling $(notdir $<) -> $(notdir $@)"
+	PYTHONPATH=$(PYTHONPATH) $(HASC) $(HASC_FLAGS) "$(abspath $<)" -o "$(abspath $@)"
+
+$(BUILD_DIR)/screens/%_code.s: assets/%.has $(SCREEN_IDS_HAS) | $(BUILD_DIR)
+	@echo "Compiling $(notdir $<) -> $(notdir $@)"
+	PYTHONPATH=$(PYTHONPATH) $(HASC) $(HASC_FLAGS) "$(abspath $<)" -o "$(abspath $@)"
+
+$(BUILD_DIR)/screens/%.o: $(BUILD_DIR)/screens/%.s
+	@echo "Assembling $(notdir $<) -> $(notdir $@)"
+	$(VASM) $(VASM_FLAGS) -o $@ $<
+
+$(BUILD_DIR)/screen_runtime.s: $(SCREEN_RUNTIME) | $(BUILD_DIR)
+	@echo "Compiling screen_runtime.has -> $(notdir $@)"
+	PYTHONPATH=$(PYTHONPATH) $(HASC) $(HASC_FLAGS) "$(abspath $<)" -o "$(abspath $@)"
+
+$(BUILD_DIR)/screen_runtime.o: $(BUILD_DIR)/screen_runtime.s
+	$(VASM) $(VASM_FLAGS) -o $@ $<
+
+$(BUILD_DIR)/screen_main.s: $(SCREEN_MAIN) | $(BUILD_DIR)
+	@echo "Compiling $(SCREEN_MAIN) -> $(notdir $@)"
+	PYTHONPATH=$(PYTHONPATH) $(HASC) $(HASC_FLAGS) "$(abspath $<)" -o "$(abspath $@)"
+
+$(BUILD_DIR)/screen_main.o: $(BUILD_DIR)/screen_main.s
+	$(VASM) $(VASM_FLAGS) -o $@ $<
+
+$(ASM_SOURCE): $(MAIN_HAS) rozgefac_assets.has $(wildcard assets/*) $(SCREEN_HAS) $(SCREEN_CODE_HAS) $(SCREEN_DISPATCH_HAS) $(SCREEN_MAIN) | $(BUILD_DIR)
 	@echo "Compiling $(MAIN_HAS) -> $(notdir $@)"
 	@mkdir -p $(BUILD_DIR)/gen 2>/dev/null || true
 	PYTHONPATH=$(PYTHONPATH) $(HASC) $(HASC_FLAGS) "$(abspath $(MAIN_HAS))" -o "$(abspath $(ASM_SOURCE))"
 
-compile: $(ASM_SOURCE)
-assemble: $(MAIN_OBJ)
+compile: $(ASM_SOURCE) $(SCREEN_HAS) $(SCREEN_CODE_HAS) $(SCREEN_DISPATCH_HAS) $(SCREEN_MAIN)
+assemble: $(MAIN_OBJ) $(SCREEN_OBJS) $(SCREEN_CODE_OBJS) $(SCREEN_DISPATCH_OBJ) $(SCREEN_MAIN_OBJ) $(SCREEN_RUNTIME_OBJ)
 link: $(EXE_FILE)
 
 clean:
-	rm -rf $(BUILD_DIR)/*.o $(BUILD_DIR)/*.s $(BUILD_DIR)/*.exe $(BUILD_DIR)/*.lst $(BUILD_DIR)/gen
+	rm -rf $(BUILD_DIR)/*.o $(BUILD_DIR)/*.s $(BUILD_DIR)/*.exe $(BUILD_DIR)/*.lst $(BUILD_DIR)/gen $(BUILD_DIR)/screens
 
 help:
 	@echo "Targets: all (default), compile, assemble, link, adf, clean, help"
 	@echo "MAIN_HAS=$(MAIN_HAS)  HAS_ROOT=$(HAS_ROOT)"
 	@echo "ADF: prefer RozGEfAC Run → Run in Emulator (kill-and-relaunch)"
+	@echo "Screens: *.scr and assets/*.scr export to $(BUILD_DIR)/screens; companions <name>.has hold init/action/destroy"
+	@echo "screen_main.has manages the current screen; screen_dispatch.has is generated"
+	@echo "Link tilemap.s with screen_runtime.has (the stock Makefile adds it when *.scr exist)."
+	@echo "Link bob.s when a .scr places a BOB (the stock Makefile adds it when FORMAT 3 BOB lines exist)."

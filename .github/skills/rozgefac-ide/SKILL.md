@@ -24,6 +24,7 @@ description: >-
 ## Toolchain + build
 
 - Never rewrite user `Makefile`. Regenerate only `rozgefac.mk`.
+- **File → Project Properties** sets the open project's main HAS file and linked libraries, then writes `*.rozproj` and regenerates `rozgefac.mk`. Preferences do not change project libs.
 - Primary build: `make` via `HasBuildService`. **Build Project** = `make all`; **Clean** = `make clean`. Extra `.PHONY` targets from the project `Makefile` appear under **Build → Targets** (`services/makefile_targets.py`); hidden when only `all`/`clean` exist.
 - IDE UI prefs: `services/ide_settings.py` (`build_log/word_wrap`; default off = horizontal scroll). Edit → Preferences → General; Build Log toolbar checkbox.
 - Recent projects: QSettings `recent/projects` (max 5 full roots); File menu after Open File; `remember_recent_project` on open.
@@ -32,9 +33,10 @@ description: >-
 
 - Managed file: `rozgefac_assets.has` (`services/asset_registry.py`).
 - Files live under `assets/`; `#import` lines only — no Makefile media rules.
-- Add/Remove: `ui/add_asset_dialog.py`, `ui/remove_asset_dialog.py`; Project dock + Edit menu. Single Add copies into `assets/` if needed then `#import`.
+- Add/Remove: `ui/add_asset_dialog.py`, `ui/remove_asset_dialog.py`; Project dock + Edit menu. Single Add copies into `assets/` if needed then `#import`. Kind **Screen** configures and writes `assets/<name>.scr` plus a missing companion `assets/<name>.has` (`ui/new_screen_dialog.py`); screens are not `#import` entries.
 - Kind options UI: `ui/import_options_form.py` (Add dialog + Properties dock Apply). Atlas: checklist of XML frame names (`sprites=`) via `services/atlas_xml.py`; Add Asset copies companion PNG (`imagePath`) with the XML.
-- Docks: `project` (tree Add/Remove + All/Sources/Assembly/Assets filter; All and Assembly include `build/*.s`), `properties` (preview + Play/Stop/Apply); selection via `services/selection.py`. Bottom row: `build_log` left, `terminal` right (`MainWindow.arrange_bottom_row`).
+- Docks: `project` (tree Add/Remove + All/Sources/Assembly/Assets filter; Sources lists `.has` and `.scr`; All and Assembly include `build/*.s`), `properties` (preview + Play/Stop/Apply); selection via `services/selection.py`. Bottom row: `build_log` left, `terminal` right (`MainWindow.arrange_bottom_row`).
+- `.scr` documents open in `builtin_scr_editor`. Double-click a `.scr` in the Project tree to open it. A background picture is converted to the screen mode on a canvas of that resolution: a smaller picture keeps its size and is centered, and a larger picture is scaled down to fit. Double-click the companion `<name>.has` to edit `init` / `action` / `destroy`. Create screens with **Add Asset…** Kind **Screen**. The **BOBs** dock (`bob_browser`) lists linked `#import bob` assets and atlas frames; drag or click-place them on the Screen editor, then move, delete, or edit Visible / Priority / Opaque. Format 3 stores those instances and `DOUBLEBUFFER`. Linking `screen_runtime.has` needs `tilemap`, because the runtime stamps maze cells with `BlitTile`. New-project Makefiles export `*.scr` and `assets/*.scr`, write a missing companion HAS, generate `screen_dispatch.has`, compile `screen_main.has` and `screen_runtime.has`, add `tilemap.o` when any of those files exist, and add `bob.o` when a `.scr` places a BOB. `main.has` keeps TakeSystem, HeapInit, the VBlank loop, and ReleaseSystem. See `docs/SCREEN_FILE.md`.
 - Delete modes: unlink only, or unlink + delete from disk.
 - Main `.has` must `#include "rozgefac_assets.has";` (wizard template does).
 
@@ -59,7 +61,7 @@ description: >-
 ## Emulator (Linux launcher: FS-UAE / WinUAE)
 
 - Service: `services/emulator_launch.py` (`EmulatorLaunchService`, id `emulator`).
-- Prefs → Emulator: `backend` (`fs-uae`|`winuae`); one Path field switches with backend (empty → `PATH` discover); Kickstart (required), model (default A600), extra args.
+- Prefs → Emulator: `backend` (`fs-uae`|`winuae`); one Path field switches with backend (empty → `PATH` discover); Kickstart (required, retail `$F80000` ROM), model (default A600), extra args. ReCode ROMs that reset at `$200000` are rejected.
 - Plugin: `builtin_emulator` — Run → Run in Emulator (Ctrl+Shift+F5) / Stop Emulator.
 - Flow: project `make all` → `create_bootable_adf` → kill prior IDE emulator → launch; no project → `hasc --adf` on current `.has`.
 - Re-run = kill-and-relaunch (no floppy hot-swap). WinUAE: write `*.rozgefac.uae` beside ADF, `winuae -f …`.
@@ -78,6 +80,8 @@ description: >-
 | `builtin_welcome` | Welcome dock |
 | `builtin_asset_browser` | Project tree + Properties docks (add/remove, Play/Stop/Apply) |
 | `builtin_has_editor` | `.has` editor + compile-current |
+| `builtin_scr_editor` | `.scr` Screen editor: mode, background, lores tileset maze, BOB placement |
+| `builtin_bob_browser` | **BOBs** dock: linked bob and atlas-frame prefabs for the Screen editor |
 | `builtin_asm_editor` | `.s` Mot/vasm editor (no BP gutter); colors from VS Code asm rules |
 | `builtin_build_log` | Make/hasc output |
 | `builtin_terminal` | Interactive host shell beside Build Log (Linux bash PTY; project cwd) |

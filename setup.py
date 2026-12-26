@@ -9,7 +9,7 @@ from setuptools.command.sdist import sdist as _sdist
 
 
 ROOT = Path(__file__).parent
-RESOURCE_DIRS = ("lib", "tools", "scripts", "guicreator")
+RESOURCE_DIRS = ("lib", "runtime", "tools", "scripts", "guicreator")
 EXCLUDED_PARTS = {"__pycache__", "musashi_runner", "examples"}
 EXCLUDED_NAMES = {"musashi.lock"}
 DESTINATION_ROOT = Path("share") / "high-amiga-assembler"

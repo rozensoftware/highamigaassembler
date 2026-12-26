@@ -1,0 +1,290 @@
+# Screen files (`.scr`)
+
+A `.scr` file describes one Amiga screen for a HAS game. Format 1 covers the
+display mode and a background. Format 2 adds a lores tileset and a maze map.
+Format 3 places BOB instances and records whether init paints both chip buffers.
+
+`hasc` compiles HAS text. A `.scr` document is exported to HAS first:
+
+```bash
+.venv/bin/python3 tools/scr_export.py path/to/screen.scr
+.venv/bin/python3 tools/scr_export.py path/to/screen.scr --validate
+.venv/bin/python3 tools/scr_export.py path/to/screen.scr --codebehind-only
+.venv/bin/python3 tools/scr_export.py --dispatch --project-root .
+```
+
+The default output is `<scr-dir>/build/screens/<name>.has`. Pass `-o` to choose
+another path. The installed console script is `has-scr-export`. `--codebehind-only`
+writes the companion `<name>.has` only when that file is missing. `--dispatch`
+writes `build/screens/screen_dispatch.has` and `build/screens/screen_ids.has`.
+
+RozGEfAC opens `.scr` files in the Screen editor: pick the mode and background,
+load a 16 or 32 pixel tileset, paint the maze, and place BOBs from the **BOBs**
+dock. Double-click a `.scr` in the Project tree to open it. Double-click the
+companion `.has` to open the HAS editor. **Add Asset…** with Kind **Screen**
+configures a new `assets/<name>.scr`: mode, background color or PNG/IFF, and an
+optional lores tileset. A tileset writes a format 2 maze with every cell empty.
+Creating a screen also writes `assets/<name>.has` when that companion does not
+already exist. The **BOBs** dock lists linked `#import bob` assets and atlas
+frames. Drag a prefab onto the screen, or click the prefab and then click the
+canvas. Click a placed BOB to edit Visible, Priority, and Opaque.
+
+## Format 1
+
+```
+SCREEN color_lores
+FORMAT 1
+MODE 320x256x32
+BACKGROUND COLOR $024
+```
+
+```
+SCREEN picture_hires
+FORMAT 1
+MODE 640x256x16
+BACKGROUND IMAGE "assets/title.png"
+DITHER none
+```
+
+Rules:
+
+- `SCREEN` is a HAS identifier. The exporter emits `scr_<name>_show`.
+- `FORMAT` is `1`, `2`, or `3`.
+- `MODE` is `320x256x32` (`SetGraphicsMode(0)`) or `640x256x16` (`SetGraphicsMode(1)`).
+- `BACKGROUND` is `COLOR` with an Amiga RGB4 value `$000`..`$FFF`, or `IMAGE`
+  with a PNG/IFF path relative to the `.scr` file.
+- Optional `DITHER` is `none`, `fs`, or `ordered`. The default is `fs`, matching
+  `#import image`. `DITHER` is valid only with `BACKGROUND IMAGE`.
+- Blank lines and `//` comments are ignored.
+- Unknown keys, duplicate keys, a missing background, or an unsupported mode fail
+  validation.
+
+HAM6 and dual playfield are outside these formats. Picture import converts the
+source to the screen mode and places it on a canvas of that mode resolution.
+A picture that already fits keeps its size and is centered. A picture larger
+than the canvas is scaled down until it fits. Transparent pixels use a black
+backdrop. The Screen editor preview shows that converted canvas. Chip data is
+stored at compile time. The Amiga program does not decode PNG or IFF at runtime.
+
+## Format 2
+
+```
+SCREEN maze_lores
+FORMAT 2
+MODE 320x256x32
+BACKGROUND COLOR $012
+TILESET "assets/maze_tiles.png"
+TILE 16
+MAP
+1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+...
+```
+
+Format 2 requires `TILESET`, `TILE`, and `MAP` together.
+
+- `MODE` must be `320x256x32`. Tile drawing uses `BlitTile` in mode 0 only.
+- `BACKGROUND` must be `COLOR`. Combining a full-screen picture palette with a
+  tileset palette is later work.
+- `TILE` is `16` or `32`. The map is exactly `320/TILE` by `256/TILE`
+  (20×16 or 10×8).
+- Map cell `0` is empty and leaves the backdrop visible. Cell `1` is tileset
+  tile 0, cell `2` is tile 1, and so on.
+- `TILESET` is a PNG/IFF path relative to the `.scr`. Width and height must be
+  multiples of `TILE`.
+- Format 2 rejects hires mode, tile sizes 8 or 64, a missing map, and a map
+  whose row or column count does not match the tile size.
+
+The exporter emits `#import palette` plus `#import tileset` with
+`match_palette=`, a word map in `data`, and a call to `ScrShowTiles`.
+
+## Format 3
+
+```
+SCREEN mine_room
+FORMAT 3
+MODE 320x256x32
+BACKGROUND COLOR $012
+DOUBLEBUFFER yes
+BOB player PREFAB player FROM "assets/player.png" X 40 Y 80 VISIBLE yes PRIORITY 10 OPAQUE no
+BOB walk0 PREFAB walk_frame_0 FROM "assets/walk.xml" FRAME walk_0 X 120 Y 90 VISIBLE yes PRIORITY 5 OPAQUE no
+```
+
+Format 3 keeps the format 1 background rules. Tileset keys are optional; when
+present they follow the format 2 lores maze rules. `BOB` records come before
+`MAP`.
+
+- `DOUBLEBUFFER` is `yes` or `no`. The default is `yes`. Mode 0 and mode 1 still
+  allocate both chip buffers. `yes` pastes visible BOBs into both buffers at
+  init. `no` paints the current buffer only.
+- Each `BOB` line names one instance. The instance name is a HAS identifier and
+  must be unique on that screen.
+- `PREFAB` is the `#import bob` label, or the atlas frame label
+  (`<atlas>_<frame>`).
+- `FROM` is a PNG/IFF path for a bob, or a TexturePacker XML path when `FRAME`
+  is present. Paths are relative to the `.scr` file.
+- `X` and `Y` are the top-left playfield origin. The origin must lie on the
+  screen.
+- `VISIBLE no` still creates the BOB at init and skips `PasteBob`.
+- Higher `PRIORITY` draws on top. Init pastes lowest priority first.
+- `OPAQUE yes` uses `PasteBob(..., 0)`. `OPAQUE no` cookie-cuts with the mask.
+- Omitted `VISIBLE`, `PRIORITY`, and `OPAQUE` default to `yes`, `0`, and `no`.
+
+Saving a format 1 or 2 screen after placing a BOB, or after turning double
+buffering off, writes format 3.
+
+The generated show HAS declares `extern` prefab and palette labels already
+imported by `main.has` through `rozgefac_assets.has`. It publishes handles such
+as `scr_mine_room_bob_player`. `scr_<name>_show` paints the backdrop, creates
+every instance with `CreateBob`, and pastes the visible ones.
+`scr_<name>_release` destroys those handles. The dispatcher calls companion
+`destroy` first, then `release`. Companion `init` still returns
+`scr_<name>_show()`. Call `HeapInit()` once after `TakeSystem()` and before
+`ScreenStart()`. A new-project `main.has` already does that. The stock Makefile
+links `bob.s` when any `.scr` contains a `BOB` line.
+
+## Code-behind
+
+Generated paint HAS stays machine-owned. User logic lives in a companion `.has`
+next to the `.scr`. Export rewrites `build/screens/<name>.has` and never rewrites
+the companion.
+
+For `assets/mine_room.scr` the companion is `assets/mine_room.has`:
+
+```
+// Code behind mine_room.scr. Safe to edit.
+// init paints the .scr screen; add your own setup after that.
+// action runs once per frame while this screen is current.
+// destroy releases anything init created.
+
+#pragma lockreg(a5);
+
+#include "../build/screens/screen_ids.has";
+
+extern func scr_mine_room_show() -> int;
+
+public scr_mine_room_init;
+public scr_mine_room_action;
+public scr_mine_room_destroy;
+
+code scr_mine_room_code:
+
+    proc scr_mine_room_init() -> int
+    {
+        return scr_mine_room_show();
+    }
+
+    proc scr_mine_room_action() -> int
+    {
+        // TODO: keyboard, mouse, and other events for this screen.
+        // Return 0 to stay. Return SCR_ID_mine_room to switch screens.
+        return 0;
+    }
+
+    proc scr_mine_room_destroy() -> int
+    {
+        return 0;
+    }
+```
+
+`init` starts by applying the values from the `.scr` file, including format 3
+BOB create and paste inside `scr_<name>_show()`. Add extra sprites, map state,
+or other setup after that call. Companion `destroy` starts empty; generated
+`scr_<name>_release` frees the `.scr` BOB handles. The three companion procs
+stay in the file even when the bodies are still stubs.
+
+A root `.scr` companion includes `build/screens/screen_ids.has`. HAS constants
+are file-local, so every companion and the generated dispatcher include that
+file. Screen ids start at 1 and follow sorted `SCREEN` names. `0` means no
+screen.
+
+`action` returns `0` to stay on the current screen, `SCR_ID_<name>` to switch,
+or a negative value to leave the game loop.
+
+## Loop ownership
+
+The generated screen HAS, companion HAS, `screen_main.has`, generated
+`screen_dispatch.has`, and [`runtime/screen_runtime.has`](../runtime/screen_runtime.has)
+contain no frame loop and do not call `TakeSystem()`.
+
+The game `main` module owns:
+
+1. `TakeSystem()` / `ReleaseSystem()`
+2. `HeapInit()` once, before any format 3 BOB is created
+3. the VBlank loop
+4. `ScreenStart()`, `ScreenFrame()`, and `ScreenStop()`
+
+`screen_main.has` owns the current screen:
+
+- `ScreenStart()` calls `init` of the first screen
+- `ScreenFrame()` calls `action` of the current screen; a positive return
+  destroys the current screen and inits the requested one
+- `ScreenStop()` calls `destroy` of the current screen
+
+Generated `screen_dispatch.has` maps those calls onto
+`scr_<name>_init/action/destroy`. Adding a `.scr` regenerates the dispatcher.
+`screen_main.has` stays editable. A project with no `.scr` files still builds:
+`ScreenStart` / `ScreenFrame` / `ScreenStop` return 0 and do nothing.
+
+HAS starts at the first instruction of the first code section, and `TakeSystem()`
+sets `a5` to CUSTOM for the whole process. One game loop can show a title screen,
+then a mine room, then another screen. A per-screen loop would duplicate takeover
+and make those transitions fight each other.
+
+`screen_runtime.has` exports:
+
+- `ScrSetMode(mode)` — accepts only 0 or 1
+- `ScrShowColor(rgb)` — sets COLOR0 and clears both double buffers
+- `ScrShowPicture(pic, palette, color_count)` — loads the palette and copies the
+  picture into both double buffers
+- `ScrDrawMap(...)` / `ScrShowTiles(...)` — load the tileset palette and stamp
+  occupied maze cells into both double buffers with `BlitTile`
+- `ScrShowColorOnce` / `ScrShowPictureOnce` / `ScrShowTilesOnce` — same paint
+  into the current buffer only, used when format 3 sets `DOUBLEBUFFER no`
+
+`ShowPicture` and `ClearScreen` write only the current buffer, so the runtime
+paints both buffers and leaves the original current buffer selected. The caller
+then runs `WaitVBlank` and `Show`. After `TakeSystem()`, keep `a5` as CUSTOM and
+use `#pragma lockreg(a5)`. Maze drawing also needs `lib/tilemap.s`.
+
+## Preview
+
+[`examples/screens/`](../examples/screens/) builds three previews:
+
+```bash
+make -C examples/screens
+make -C examples/screens picture
+make -C examples/screens maze
+```
+
+`preview.has` shows the solid lores color. `preview_picture.has` shows the hires
+picture. `preview_maze.has` shows the format 2 maze. Each preview calls
+`TakeSystem`, shows one screen with `scr_<name>_show()`, waits with `WaitVBlank`
++ `Show` until ESC or the left mouse button, then returns so the entry stub can
+call `ReleaseSystem()`. Preview Makefiles do not write companion HAS files.
+
+Compile the generated HAS and the runtime on both `--cpu 68000` and `--cpu 68020`.
+The preview Makefile links `takeover`, `graphics`, `sprite`, `helpers`,
+`keyboard`, `input`, `copper`, and `tilemap`. `screen_runtime.has` calls
+`BlitTile`, so every preview target links `tilemap`.
+
+## RozGEfAC projects
+
+A new RozGEfAC project writes `screen_main.has` and a `main.has` that calls
+`TakeSystem`, `ScreenStart`, the VBlank loop, `ScreenStop`, and `ReleaseSystem`.
+The stock Makefile exports every `*.scr` and `assets/*.scr`, writes a missing
+companion `<name>.has`, generates `screen_dispatch.has`, compiles the generated
+HAS, companions, `screen_main.has`, the dispatcher, and `screen_runtime.has`
+from the HAS root, and links those objects with `main`. `rozgefac.mk` supplies
+`SCR_EXPORT` and `SCREEN_RUNTIME`. The stock Makefile also links `tilemap`
+whenever the project has a `.scr`, because `screen_runtime.has` stamps maze
+cells with `BlitTile`. The stock Makefile also links `bob` when a `.scr` places
+a BOB. Check `tilemap` in the New Project library list when you plan to paint a
+format 2 maze, and check `bob` when you place BOBs if that Makefile does not
+add `bob.o` itself. Existing projects keep their own Makefile; add the same
+export, companion, dispatch, compile, and link rules if that Makefile still
+builds only `MAIN_HAS` or only generated screen HAS. Existing `main.has` files
+need one `HeapInit()` after `TakeSystem()`. Keep screen file stems unique
+across the project root and `assets/`. The Makefile compiles the companion HAS
+that sits next to each `.scr`; the generated dispatcher uses the `SCREEN` name
+for `scr_<name>_init/action/destroy` and `SCR_ID_<name>`, then
+`scr_<name>_release`.

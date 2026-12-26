@@ -12,6 +12,11 @@ Lores/hires default to Floyd–Steinberg dithering (best quality for photos
 onto a small Amiga palette). HAM6 uses a 16-colour median-cut base palette
 plus hold-and-modify encoding from tools/iff_importer.py. HAM6 always forces
 COLOR0 to black ($000) so left-edge modify codes match Denise scanline reload.
+
+The output canvas is always the mode resolution. A source that already fits
+keeps its pixel size and is centered. A source larger than the canvas is
+scaled down uniformly until it fits. Transparent pixels are composited onto
+a black backdrop before palette conversion.
 """
 from __future__ import annotations
 
@@ -108,17 +113,85 @@ def indices_to_planar(indices_by_row: List[List[int]], planes: int) -> bytes:
     return bytes(planar)
 
 
-def _resize_rgba(img, width: int, height: int):
+def _resample_filter():
+    try:
+        return Image.Resampling.LANCZOS
+    except AttributeError:  # pragma: no cover
+        return Image.LANCZOS
+
+
+def _composite_backdrop(img, backdrop: Tuple[int, int, int] = (0, 0, 0)):
+    """Return an opaque RGBA image with transparent pixels replaced by backdrop."""
     _ensure_pillow()
     rgba = img.convert("RGBA")
-    if rgba.size == (width, height):
-        return rgba
-    # LANCZOS for downscale quality; falls back if older Pillow lacks Resampling.
-    try:
-        resample = Image.Resampling.LANCZOS
-    except AttributeError:  # pragma: no cover
-        resample = Image.LANCZOS
-    return rgba.resize((width, height), resample)
+    base = Image.new("RGBA", rgba.size, (backdrop[0], backdrop[1], backdrop[2], 255))
+    return Image.alpha_composite(base, rgba)
+
+
+def fit_picture_to_canvas(
+    img,
+    width: int,
+    height: int,
+    backdrop: Tuple[int, int, int] = (0, 0, 0),
+):
+    """Place *img* on a mode-sized canvas.
+
+    The canvas is always ``width`` x ``height``. A source that fits keeps its
+    size and is centered. A source larger in either dimension is scaled down
+    uniformly until the whole picture fits. Transparent pixels become
+    *backdrop* before any scaling.
+    """
+    _ensure_pillow()
+    src = _composite_backdrop(img, backdrop)
+    src_w, src_h = src.size
+    if src_w > width or src_h > height:
+        scale = min(width / src_w, height / src_h)
+        new_w = min(width, max(1, int(round(src_w * scale))))
+        new_h = min(height, max(1, int(round(src_h * scale))))
+        src = src.resize((new_w, new_h), _resample_filter())
+        src_w, src_h = src.size
+    canvas = Image.new("RGBA", (width, height), (backdrop[0], backdrop[1], backdrop[2], 255))
+    canvas.paste(src, ((width - src_w) // 2, (height - src_h) // 2))
+    return canvas
+
+
+def _load_source_image(source_path: Path):
+    suffix = source_path.suffix.lower()
+    if suffix in (".iff", ".ilbm", ".lbm"):
+        return _iff_to_rgba(iff.parse_iff_ilbm(str(source_path)))
+    return _load_pil(source_path)
+
+
+def preview_picture_rgb(
+    source_path: str,
+    *,
+    mode: str = "lores",
+    dither: str = "fs",
+):
+    """Return an RGB image of the converted picture at the mode resolution."""
+    canon, width, height, _planes, colors, _layout = normalize_mode(mode)
+    dither = (dither or "fs").lower()
+    if dither not in ("none", "fs", "ordered"):
+        raise ValueError(f"dither must be none|fs|ordered (got {dither!r})")
+    src = Path(source_path)
+    canvas = fit_picture_to_canvas(_load_source_image(src), width, height)
+    if canon == "ham6":
+        return canvas.convert("RGB")
+    conv = ap.convert_image(
+        canvas,
+        colors=colors,
+        dither=dither,
+        index0="backdrop",
+        requantize=True,
+    )
+    palette = conv["palette_tuples"]
+    out = Image.new("RGB", (width, height))
+    pixels = []
+    for row in conv["indices_by_row"]:
+        for idx in row:
+            pixels.append(palette[idx] if idx < len(palette) else (0, 0, 0))
+    out.putdata(pixels)
+    return out
 
 
 def _load_pil(source_path: Path):
@@ -211,13 +284,9 @@ def export_picture_asm(
             # Reuse iff_importer's planar conversion + palette.
             return iff.export_iff_as_bob(str(src), out_label, ham6=False)
 
-    # Build RGBA at target size (PNG/JPEG/… or decoded IFF).
-    if suffix in (".iff", ".ilbm", ".lbm"):
-        ilbm = iff.parse_iff_ilbm(str(src))
-        rgba = _iff_to_rgba(ilbm)
-    else:
-        rgba = _load_pil(src)
-    rgba = _resize_rgba(rgba, width, height)
+    # Place the source on a mode-sized canvas. Smaller pictures stay native
+    # size and are centered; larger pictures scale down to fit.
+    rgba = fit_picture_to_canvas(_load_source_image(src), width, height)
 
     if canon == "ham6":
         # 16-colour base palette + HAM6 encode → pure planar.
