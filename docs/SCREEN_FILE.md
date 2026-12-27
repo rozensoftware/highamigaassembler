@@ -2,7 +2,8 @@
 
 A `.scr` file describes one Amiga screen for a HAS game. Format 1 covers the
 display mode and a background. Format 2 adds a lores tileset and a maze map.
-Format 3 places BOB instances and records whether init paints both chip buffers.
+Format 3 places BOB and animation instances and records whether init paints
+both chip buffers.
 
 `hasc` compiles HAS text. A `.scr` document is exported to HAS first:
 
@@ -22,15 +23,54 @@ writes `build/screens/screen_dispatch.has` and `build/screens/screen_ids.has`.
 prefabs.
 
 RozGEfAC opens `.scr` files in the Screen editor: pick the mode and background,
-load a 16 or 32 pixel tileset, paint the maze, and place BOBs from the **BOBs**
-dock. Double-click a `.scr` in the Project tree to open it. Double-click the
-companion `.has` to open the HAS editor. **Add Asset…** with Kind **Screen**
-configures a new `assets/<name>.scr`: mode, background color or PNG/IFF, and an
-optional lores tileset. A tileset writes a format 2 maze with every cell empty.
-Creating a screen also writes `assets/<name>.has` when that companion does not
-already exist. The **BOBs** dock lists linked `#import bob` assets and atlas
-frames. Drag a prefab onto the screen, or click the prefab and then click the
-canvas. Click a placed BOB to edit Name, Visible, Priority, and Opaque.
+load a 16 or 32 pixel tileset, paint the maze, and place BOBs and animations
+from the **BOBs** dock. Placed animations play on the canvas at 50 Hz.
+The editor selects one tile, one placed BOB or animation, or nothing, and
+shows that choice as **Selected:**…. A canvas click paints a tile only while a
+tile or erase is selected. Clicking a placed object selects it and clears the
+tile. Escape clears the selection.
+Double-click a `.scr` in the Project tree to open it.
+Double-click the companion `.has` to open the HAS editor. **Add Asset…** with
+Kind **Screen** configures a new `assets/<name>.scr`: mode, background color
+register or PNG/IFF, and an optional lores tileset. A tileset writes a format 2 maze with
+every cell empty. Creating a screen also writes `assets/<name>.has` when that
+companion does not already exist. Kind **Animation** writes
+`assets/<name>.anim`. The **BOBs** dock lists linked `#import bob` assets,
+imported atlas frames, and saved `.anim` clips. Atlas **Properties** check
+frames to add or remove those BOBs from the `#import` and the paste list. Drag a prefab onto the screen, or click
+the prefab and then click the canvas. Click a placed BOB or animation to edit
+Name, Visible, Priority, and Opaque. That properties dialog is three times as
+wide as its content hint.
+
+## Animation clips (`.anim`)
+
+An `.anim` file is a project document, like `.scr`. It is not a `#import`
+kind and does not appear in `rozgefac_assets.has`.
+
+```
+ANIM walk
+DELAY 4
+TYPE loop
+FRAME PREFAB walk_walk_0 FROM "walk.xml" FRAME walk_0
+FRAME PREFAB walk_walk_1 FROM "walk.xml" FRAME walk_1
+```
+
+```bash
+.venv/bin/python3 tools/anim_export.py path/to/walk.anim --validate
+```
+
+- `ANIM` is a HAS identifier. Names stay unique among clips and among bob or
+  atlas prefab labels.
+- `DELAY` is one value for every frame, in `AnimateBob` ticks (`1..65535`).
+- `TYPE` is `loop` (`PlayBobAnimation(..., 1)`) or `once`
+  (`PlayBobAnimation(..., 0)`).
+- Each `FRAME` names a linked bob prefab or atlas frame with the same
+  `PREFAB` / `FROM` / optional `FRAME` rules as a format 3 `BOB`. Animations
+  cannot nest other animations.
+
+The Animation editor builds the frame strip, sets delay and Loop / One shot,
+and previews the clip at 50 Hz. Drop a bob or atlas frame onto the strip, or
+click a prefab in the **BOBs** dock and then **Add frame**.
 
 ## Format 1
 
@@ -38,7 +78,7 @@ canvas. Click a placed BOB to edit Name, Visible, Priority, and Opaque.
 SCREEN color_lores
 FORMAT 1
 MODE 320x256x32
-BACKGROUND COLOR $024
+BACKGROUND COLOR 4
 ```
 
 ```
@@ -54,8 +94,12 @@ Rules:
 - `SCREEN` is a HAS identifier. The exporter emits `scr_<name>_show`.
 - `FORMAT` is `1`, `2`, or `3`.
 - `MODE` is `320x256x32` (`SetGraphicsMode(0)`) or `640x256x16` (`SetGraphicsMode(1)`).
-- `BACKGROUND` is `COLOR` with an Amiga RGB4 value `$000`..`$FFF`, or `IMAGE`
-  with a PNG/IFF path relative to the `.scr` file.
+- `BACKGROUND` is `COLOR` with a color-register index, or `IMAGE`
+  with a PNG/IFF path relative to the `.scr` file. The index is `0..31` for
+  `320x256x32` and `0..15` for `640x256x16`. Empty maze cells and a solid
+  backdrop fill the bitplanes with that register. The visible color comes from
+  the active palette: the default `SetGraphicsMode` copper palette, the tileset
+  palette, or the first placed BOB/ANIM palette.
 - Optional `DITHER` is `none`, `fs`, or `ordered`. The default is `fs`, matching
   `#import image`. `DITHER` is valid only with `BACKGROUND IMAGE`.
 - Blank lines and `//` comments are ignored.
@@ -75,7 +119,7 @@ stored at compile time. The Amiga program does not decode PNG or IFF at runtime.
 SCREEN maze_lores
 FORMAT 2
 MODE 320x256x32
-BACKGROUND COLOR $012
+BACKGROUND COLOR 0
 TILESET "assets/maze_tiles.png"
 TILE 16
 MAP
@@ -106,15 +150,16 @@ The exporter emits `#import palette` plus `#import tileset` with
 SCREEN mine_room
 FORMAT 3
 MODE 320x256x32
-BACKGROUND COLOR $012
+BACKGROUND COLOR 0
 DOUBLEBUFFER yes
 BOB player PREFAB player FROM "assets/player.png" X 40 Y 80 VISIBLE yes PRIORITY 10 OPAQUE no
 BOB walk0 PREFAB walk_frame_0 FROM "assets/walk.xml" FRAME walk_0 X 120 Y 90 VISIBLE yes PRIORITY 5 OPAQUE no
+ANIM walker PREFAB walk FROM "walk.anim" X 40 Y 80 VISIBLE yes PRIORITY 10 OPAQUE no
 ```
 
 Format 3 keeps the format 1 background rules. Tileset keys are optional; when
-present they follow the format 2 lores maze rules. `BOB` records come before
-`MAP`.
+present they follow the format 2 lores maze rules. `BOB` and `ANIM` records
+come before `MAP`.
 
 - `DOUBLEBUFFER` is `yes` or `no`. The default is `yes`. Mode 0 and mode 1 still
   allocate both chip buffers. `yes` pastes visible BOBs into both buffers at
@@ -132,22 +177,49 @@ present they follow the format 2 lores maze rules. `BOB` records come before
 - Higher `PRIORITY` draws on top. Init pastes lowest priority first.
 - `OPAQUE yes` uses `PasteBob(..., 0)`. `OPAQUE no` cookie-cuts with the mask.
 - Omitted `VISIBLE`, `PRIORITY`, and `OPAQUE` default to `yes`, `0`, and `no`.
+- Each `ANIM` line places one clip copy. The instance name is a HAS identifier
+  and must be unique among `BOB` and `ANIM` names on that screen. `PREFAB`
+  must match the clip name inside the `.anim` file. `FROM` is a `.anim` path
+  relative to the `.scr`. While the Screen editor is visible, each placed clip
+  plays on the canvas at 50 Hz, using that clip's delay and Loop / One shot.
+  A one-shot clip holds its last frame.
+- Format 1 and format 2 reject `ANIM`.
 
-Saving a format 1 or 2 screen after placing a BOB, or after turning double
-buffering off, writes format 3.
+Saving a format 1 or 2 screen after placing a BOB or animation, or after
+turning double buffering off, writes format 3.
 
 The generated show HAS declares `extern` prefab and palette labels already
 imported by `main.has` through `rozgefac_assets.has`. It publishes handles such
-as `scr_mine_room_bob_player`. `scr_<name>_show` paints the backdrop, registers
-linked prefabs with `BobCatalogRegister`, creates every instance with
-`CreateBob`, registers each placed name with `BobRegister`, and pastes the
-visible ones. `scr_<name>_release` calls `BobMgrReset()` so spawned and placed
-BOBs leave with the screen, then zeros the published handles. The dispatcher
-calls companion `destroy` first, then `release`. Companion `init` still returns
-`scr_<name>_show()`. Call `HeapInit()` once after `TakeSystem()` and before
-`ScreenStart()`. A new-project `main.has` already does that. The stock Makefile
-links `bob.s`, `runtime/bob_manager.has`, and generated `bob_catalog.has` when
-any `.scr` contains a `BOB` line.
+as `scr_mine_room_bob_player` and `scr_mine_room_anim_walker`.
+`scr_<name>_show` paints the backdrop, registers linked prefabs with
+`BobCatalogRegister` when the screen places a `BOB` (up to 256 prefab slots),
+creates every static instance with `CreateBob`, creates each animation with
+`CreateBobAnimation`,
+`AddBobAnimationFrame`, and `PlayBobAnimation`, registers placed names with
+`BobRegister` or `BobRegisterAnim`, and pastes the visible ones.
+`scr_<name>_release` calls `BobMgrReset()` so spawned BOBs and placed
+animations leave with the screen, then zeros the published handles. The
+dispatcher calls companion `destroy` first, then `release`. Companion `init`
+still returns `scr_<name>_show()`. Call `HeapInit()` once after `TakeSystem()`
+and before `ScreenStart()`. A new-project `main.has` already does that. Each
+placed animation copy owns one `CreateBob` per clip frame. The default chip
+heap is 10 KiB; large clips or many copies may need a bigger `HEAP_MEMORY`.
+The stock Makefile links `bob.s`, `bob_animation.s`, `runtime/bob_manager.has`,
+and generated `bob_catalog.has` when any `.scr` contains a `BOB` or `ANIM`
+line, and rebuilds generated screen HAS when a referenced `.anim` clip
+changes.
+
+Placed animations auto-play. After companion `action` returns `0` (stay), the
+dispatcher calls generated `scr_<name>_animate`. Show paints the backdrop
+once, captures that clean buffer with `ScrCaptureBackdrop`, pastes the
+placed BOBs, and records their rectangles with `BobRememberVisible`.
+The animate proc swaps when `DOUBLEBUFFER yes`, ticks animation slots,
+restores rectangles whose BOB moved or changed frame from the captured
+backdrop with `BobEraseVisible`, then pastes the visible instances by
+priority. Unchanged rectangles stay on that buffer. Each double buffer keeps its own previous
+rectangles. Screen switches and quit skip the tick. Companion
+`action` may still `BobFind` / `BobMove`; leave redraw and swap to the
+generated tick on animated screens.
 
 Companion `action` can move a named BOB without keeping the raw handle:
 
@@ -173,10 +245,12 @@ proc scr_mine_room_action() -> int
 }
 ```
 
-`BobMove` stores x/y only. Stock `main.has` still does not swap; moving BOBs
-stay an `action` job. Placed BOBs keep the init stamp so a screen with no
-movement code still shows them. `BobInstantiate("enemy", x, y)` spawns from a
-prefab name and assigns a unique instance name such as `enemy` or `enemy_2`.
+`BobMove` stores x/y only. On a screen with only static BOBs, stock
+`main.has` still does not swap; moving BOBs stay an `action` job. Placed BOBs
+keep the init stamp so a screen with no movement code still shows them.
+`BobInstantiate("enemy", x, y)` spawns from a prefab name and assigns a unique
+instance name such as `enemy` or `enemy_2`. Animated screens already redraw
+and swap in `scr_<name>_animate` after `action` returns `0`.
 
 ## Code-behind
 
@@ -269,18 +343,23 @@ and make those transitions fight each other.
 `screen_runtime.has` exports:
 
 - `ScrSetMode(mode)` — accepts only 0 or 1
-- `ScrShowColor(rgb)` — sets COLOR0 and clears both double buffers
-- `ScrShowPicture(pic, palette, color_count)` — loads the palette and copies the
-  picture into both double buffers
+- `ScrShowColor(index)` — fills both double buffers with color-register `index`
+  through `FillScreen`
+- `ScrShowPicture(pic, palette, color_count)` — loads the palette and
+  `CopyScreen`s the chip picture into both double buffers
 - `ScrDrawMap(...)` / `ScrShowTiles(...)` — load the tileset palette and stamp
   occupied maze cells into both double buffers with `BlitTile`
 - `ScrShowColorOnce` / `ScrShowPictureOnce` / `ScrShowTilesOnce` — same paint
   into the current buffer only, used when format 3 sets `DOUBLEBUFFER no`
+- `ScrCaptureBackdrop()` — copies the current buffer into a chip snapshot
+  used to restore BOB rectangles on animated screens
+- `ScrBackdrop()` — returns that snapshot pointer
 
-`ShowPicture` and `ClearScreen` write only the current buffer, so the runtime
+`FillScreen` and `CopyScreen` write only the current buffer, so the runtime
 paints both buffers and leaves the original current buffer selected. The caller
 then runs `WaitVBlank` and `Show`. After `TakeSystem()`, keep `a5` as CUSTOM and
 use `#pragma lockreg(a5)`. Maze drawing also needs `lib/tilemap.s`.
+`CopyScreen` needs a chip-RAM picture, which `#import image` already emits.
 
 ## Preview
 
@@ -313,15 +392,16 @@ HAS, companions, `screen_main.has`, the dispatcher, and `screen_runtime.has`
 from the HAS root, and links those objects with `main`. `rozgefac.mk` supplies
 `SCR_EXPORT`, `SCREEN_RUNTIME`, and `BOB_MANAGER`. The stock Makefile also links
 `tilemap` whenever the project has a `.scr`, because `screen_runtime.has` stamps
-maze cells with `BlitTile`. The stock Makefile also links `bob`, compiles
-`bob_manager.has`, and generates `bob_catalog.has` when a `.scr` places a BOB.
-Check `tilemap` in the New Project library list when you plan to paint a
-format 2 maze, and check `bob` when you place BOBs if that Makefile does not
-add `bob.o` itself. Existing projects keep their own Makefile; add the same
-export, companion, dispatch, catalog, compile, and link rules if that Makefile
-still builds only `MAIN_HAS` or only generated screen HAS. Existing `main.has`
-files need one `HeapInit()` after `TakeSystem()`. Keep screen file stems unique
-across the project root and `assets/`. The Makefile compiles the companion HAS
-that sits next to each `.scr`; the generated dispatcher uses the `SCREEN` name
-for `scr_<name>_init/action/destroy` and `SCR_ID_<name>`, then
-`scr_<name>_release`.
+maze cells with `BlitTile`. The stock Makefile also links `bob` and
+`bob_animation`, compiles `bob_manager.has`, and generates `bob_catalog.has`
+when a `.scr` places a BOB or ANIM. Check `tilemap` in the New Project library
+list when you plan to paint a format 2 maze, and check `bob` when you place
+BOBs or animations if that Makefile does not add `bob.o` itself. Existing
+projects keep their own Makefile; add the same export, companion, dispatch,
+catalog, compile, and link rules if that Makefile still builds only `MAIN_HAS`
+or only generated screen HAS. Existing `main.has` files need one `HeapInit()`
+after `TakeSystem()`. Keep screen file stems unique across the project root
+and `assets/`. The Makefile compiles the companion HAS that sits next to each
+`.scr`; the generated dispatcher uses the `SCREEN` name for
+`scr_<name>_init/action/destroy` and `SCR_ID_<name>`, then
+`scr_<name>_release`. Animated screens also export `scr_<name>_animate`.

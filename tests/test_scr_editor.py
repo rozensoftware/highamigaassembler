@@ -154,14 +154,14 @@ def test_write_configured_color_screen(tmp_path: Path):
         name="mine_room",
         mode="320x256x32",
         background_kind="color",
-        color_text="$024",
+        color_text="4",
     )
     assert dest == tmp_path / "assets" / "mine_room.scr"
     doc = load_scr(dest)
     assert doc.name == "mine_room"
     assert doc.format_version == 1
     assert doc.mode == "320x256x32"
-    assert doc.color == 0x024
+    assert doc.color == 4
     companion = tmp_path / "assets" / "mine_room.has"
     text = companion.read_text(encoding="utf-8")
     assert "proc scr_mine_room_init()" in text
@@ -186,7 +186,7 @@ def test_write_configured_maze_screen(tmp_path: Path):
         name="maze_room",
         mode="320x256x32",
         background_kind="color",
-        color_text="$012",
+        color_text="0",
         tileset_path=str(tiles),
         tile_size=16,
     )
@@ -217,13 +217,13 @@ def test_add_asset_screen_kind_creates_configured_scr(qapp, tmp_path: Path):
         assert isinstance(form, ScreenConfigForm)
         form.set_name("title_screen")
         form._mode.setCurrentIndex(1)
-        form._color.setText("$123")
+        form._color.setCurrentIndex(3)
         dlg._accept_screen()
         dest = tmp_path / "assets" / "title_screen.scr"
         assert dest.is_file()
         doc = load_scr(dest)
         assert doc.mode == "640x256x16"
-        assert doc.color == 0x123
+        assert doc.color == 3
         assert dlg.added_relative_path() == "assets/title_screen.scr"
         companion = tmp_path / "assets" / "title_screen.has"
         assert companion.is_file()
@@ -292,6 +292,10 @@ def test_stock_makefile_exports_asset_screens():
     assert "bob_manager" in makefile
     assert "bob_catalog" in makefile
     assert "--catalog" in makefile
+    assert "SCREEN_BOB_ANIM_OBJ" in makefile
+    assert "bob_animation.o" in makefile
+    assert "(BOB|ANIM)" in makefile
+    assert "ANIM_DOCS" in makefile
     screen_main = (ROOT / "rozgefac" / "templates" / "screen_main.has.template").read_text(
         encoding="utf-8"
     )
@@ -310,7 +314,7 @@ def test_place_move_delete_bob_on_screen(qapp, tmp_path: Path):
     Image.new("RGBA", (16, 16), (200, 40, 40, 255)).save(tmp_path / "player.png")
     scr = tmp_path / "room.scr"
     scr.write_text(
-        "SCREEN room\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR $024\n",
+        "SCREEN room\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR 4\n",
         encoding="utf-8",
     )
     (tmp_path / "rozgefac_assets.has").write_text(
@@ -364,7 +368,7 @@ def test_bob_properties_rename_is_unique(qapp, tmp_path: Path):
     Image.new("RGBA", (16, 16), (200, 40, 40, 255)).save(tmp_path / "player.png")
     scr = tmp_path / "room.scr"
     scr.write_text(
-        "SCREEN room\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR $024\n",
+        "SCREEN room\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR 4\n",
         encoding="utf-8",
     )
     (tmp_path / "rozgefac_assets.has").write_text(
@@ -390,6 +394,7 @@ def test_bob_properties_rename_is_unique(qapp, tmp_path: Path):
         second = editor.place_prefab(prefab, 40, 10)
         assert first is not None and second is not None
         dialog = BobPropertiesDialog(first, editor, taken_names=[first.name, second.name])
+        assert dialog.minimumWidth() == 3 * dialog.sizeHint().width()
         dialog._name.setText("")
         assert dialog.name_error()
         dialog._name.setText("bad name")
@@ -428,7 +433,7 @@ def test_picture_dither_survives_save(qapp, tmp_path: Path):
         window.open_document(str(scr))
         editor = window._tabs.currentWidget()
         assert isinstance(editor, ScrEditor)
-        editor._color.setText("$001")
+        editor._color.setCurrentIndex(1)
         editor._on_changed()
         assert editor.save()
         text = scr.read_text(encoding="utf-8")
@@ -503,7 +508,7 @@ def test_place_atlas_frame_writes_format3(qapp, tmp_path: Path):
     )
     scr = tmp_path / "room.scr"
     scr.write_text(
-        "SCREEN room\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR $024\n",
+        "SCREEN room\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR 4\n",
         encoding="utf-8",
     )
     prefab = list_bob_prefabs(tmp_path)[0]
@@ -525,5 +530,365 @@ def test_place_atlas_frame_writes_format3(qapp, tmp_path: Path):
         assert doc.bob_instances[0].frame == "frame_0.png"
         assert doc.bob_instances[0].x == 20
         assert doc.bob_instances[0].y == 30
+    finally:
+        window.close()
+
+
+def test_color_background_selects_register_index(qapp, tmp_path: Path):
+    from PySide6.QtWidgets import QComboBox
+
+    from rozgefac.app import AppCore
+    from rozgefac.plugins.builtin_scr_editor.editor import ScrEditor
+
+    scr = tmp_path / "room.scr"
+    scr.write_text(
+        "SCREEN room\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR 4\n",
+        encoding="utf-8",
+    )
+
+    core = AppCore()
+    window = core.bootstrap(qapp)
+    try:
+        window.open_document(str(scr))
+        editor = window._tabs.currentWidget()
+        assert isinstance(editor, ScrEditor)
+        assert isinstance(editor._color, QComboBox)
+        assert editor._color.count() == 32
+        assert editor._color.itemText(4) == "COLOR 4"
+        assert editor._selected_color_index() == 4
+        editor._color.setCurrentIndex(8)
+        assert editor.save()
+        text = scr.read_text(encoding="utf-8")
+        assert "BACKGROUND COLOR 8\n" in text
+        assert "$" not in text.split("BACKGROUND", 1)[1]
+        doc = load_scr(scr)
+        assert doc.color == 8
+        editor._mode.setCurrentIndex(1)
+        assert editor._color.count() == 16
+        assert editor._selected_color_index() == 8
+    finally:
+        window.close()
+
+
+def _atlas_checklist(props):
+    spec = props._prop_opts._controls.get("sprites")
+    assert spec is not None and spec[0] == "atlas_sprites"
+    return spec[1]
+
+
+def _set_atlas_frame_checked(props, name: str, checked: bool) -> None:
+    from PySide6.QtCore import Qt
+
+    lst = _atlas_checklist(props)
+    for i in range(lst.count()):
+        item = lst.item(i)
+        if item is not None and item.text() == name:
+            item.setCheckState(
+                Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+            )
+            return
+    raise AssertionError(f"atlas frame {name!r} not in checklist")
+
+
+def _checked_atlas_frames(props) -> list[str]:
+    from PySide6.QtCore import Qt
+
+    lst = _atlas_checklist(props)
+    return [
+        lst.item(i).text()
+        for i in range(lst.count())
+        if lst.item(i) is not None and lst.item(i).checkState() == Qt.CheckState.Checked
+    ]
+
+
+def test_atlas_frame_checks_update_bob_list_and_import(qapp, tmp_path: Path):
+    from PySide6.QtWidgets import QDockWidget
+
+    from rozgefac.app import AppCore
+    from rozgefac.plugins.builtin_asset_browser.project_panel import ProjectPanel
+    from rozgefac.plugins.builtin_asset_browser.properties_panel import PropertiesPanel
+    from rozgefac.plugins.builtin_bob_browser.panel import BobBrowserPanel
+
+    src = ROOT / "examples" / "tests" / "compiler" / "assets"
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    shutil.copy(src / "mini_atlas.xml", assets / "walk.xml")
+    shutil.copy(src / "mini_atlas.png", assets / "mini_atlas.png")
+    (tmp_path / "rozgefac_assets.has").write_text(
+        '#import atlas "assets/walk.xml" as walk planes=5;\n',
+        encoding="utf-8",
+    )
+
+    core = AppCore()
+    window = core.bootstrap(qapp)
+    try:
+        core.open_project_dir(tmp_path)
+        xml = assets / "walk.xml"
+        core.services.get("selection").select(xml)
+        props = window.findChild(QDockWidget, "properties").widget()
+        bob = window.findChild(QDockWidget, "bob_browser").widget()
+        project = window.findChild(QDockWidget, "project").widget()
+        assert isinstance(props, PropertiesPanel)
+        assert isinstance(bob, BobBrowserPanel)
+        assert isinstance(project, ProjectPanel)
+        assert bob._list.count() == 2
+        assert _checked_atlas_frames(props) == ["frame_0.png", "frame_1.png"]
+        assert _atlas_checklist(props).isEnabled()
+
+        _set_atlas_frame_checked(props, "frame_1.png", False)
+        qapp.processEvents()
+        has_text = (tmp_path / "rozgefac_assets.has").read_text(encoding="utf-8")
+        assert "sprites=frame_0.png" in has_text
+        assert bob._list.count() == 1
+        assert bob._list.item(0).text() == "walk/frame_0.png"
+
+        _set_atlas_frame_checked(props, "frame_1.png", True)
+        qapp.processEvents()
+        has_text = (tmp_path / "rozgefac_assets.has").read_text(encoding="utf-8")
+        assert "sprites=" not in has_text
+        assert bob._list.count() == 2
+
+        (tmp_path / "rozgefac_assets.has").write_text(
+            '#import atlas "assets/walk.xml" as walk planes=5 sprites=frame_1.png;\n',
+            encoding="utf-8",
+        )
+        project._refresh_project()
+        assert _checked_atlas_frames(props) == ["frame_1.png"]
+        assert bob._list.count() == 1
+        assert bob._list.item(0).text() == "walk/frame_1.png"
+    finally:
+        window.close()
+
+
+def test_atlas_checkbox_click_does_not_crash(qapp, tmp_path: Path):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QDockWidget, QStyle, QStyleOptionViewItem
+
+    from rozgefac.app import AppCore
+    from rozgefac.plugins.builtin_asset_browser.properties_panel import PropertiesPanel
+    from rozgefac.plugins.builtin_bob_browser.panel import BobBrowserPanel
+
+    src = ROOT / "examples" / "tests" / "compiler" / "assets"
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    shutil.copy(src / "mini_atlas.xml", assets / "walk.xml")
+    shutil.copy(src / "mini_atlas.png", assets / "mini_atlas.png")
+    (tmp_path / "rozgefac_assets.has").write_text(
+        '#import atlas "assets/walk.xml" as walk planes=5;\n',
+        encoding="utf-8",
+    )
+
+    core = AppCore()
+    window = core.bootstrap(qapp)
+    window.show()
+    try:
+        core.open_project_dir(tmp_path)
+        xml = assets / "walk.xml"
+        core.services.get("selection").select(xml)
+        props = window.findChild(QDockWidget, "properties").widget()
+        bob = window.findChild(QDockWidget, "bob_browser").widget()
+        assert isinstance(props, PropertiesPanel)
+        assert isinstance(bob, BobBrowserPanel)
+        lst = _atlas_checklist(props)
+        QTest.qWait(20)
+        item = lst.item(1)
+        assert item is not None and item.text() == "frame_1.png"
+        lst.scrollToItem(item)
+        rect = lst.visualItemRect(item)
+        opt = QStyleOptionViewItem()
+        opt.rect = rect
+        opt.features |= QStyleOptionViewItem.ViewItemFeature.HasCheckIndicator
+        check = lst.style().subElementRect(
+            QStyle.SubElement.SE_ItemViewItemCheckIndicator, opt, lst
+        )
+        pos = check.center() if check.isValid() else QPoint(rect.left() + 8, rect.center().y())
+        QTest.mouseClick(
+            lst.viewport(),
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+            pos,
+        )
+        QTest.qWait(50)
+        has_text = (tmp_path / "rozgefac_assets.has").read_text(encoding="utf-8")
+        assert "sprites=frame_0.png" in has_text
+        assert bob._list.count() == 1
+        assert _checked_atlas_frames(props) == ["frame_0.png"]
+    finally:
+        window.close()
+
+
+def test_atlas_shared_palette_off_is_saved_and_used(qapp, tmp_path: Path):
+    from PySide6.QtWidgets import QDockWidget
+
+    from rozgefac.app import AppCore
+    from rozgefac.plugins.builtin_asset_browser.properties_panel import PropertiesPanel
+    from rozgefac.services.bob_prefabs import list_bob_prefabs
+
+    src = ROOT / "examples" / "tests" / "compiler" / "assets"
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    shutil.copy(src / "mini_atlas.xml", assets / "walk.xml")
+    shutil.copy(src / "mini_atlas.png", assets / "mini_atlas.png")
+    (tmp_path / "rozgefac_assets.has").write_text(
+        '#import atlas "assets/walk.xml" as walk planes=5 add_word;\n',
+        encoding="utf-8",
+    )
+
+    core = AppCore()
+    window = core.bootstrap(qapp)
+    try:
+        core.open_project_dir(tmp_path)
+        xml = assets / "walk.xml"
+        core.services.get("selection").select(xml)
+        props = window.findChild(QDockWidget, "properties").widget()
+        assert isinstance(props, PropertiesPanel)
+        box = props._prop_opts._controls["shared_palette"][1]
+        assert box.isChecked()
+        assert all(item.palette_label == "walk_palette" for item in list_bob_prefabs(tmp_path))
+
+        box.setChecked(False)
+        props._apply_properties()
+        has_text = (tmp_path / "rozgefac_assets.has").read_text(encoding="utf-8")
+        assert "shared_palette=no" in has_text
+        box = props._prop_opts._controls["shared_palette"][1]
+        assert not box.isChecked()
+        labels = {item.palette_label for item in list_bob_prefabs(tmp_path)}
+        assert "walk_palette" not in labels
+        assert labels
+    finally:
+        window.close()
+
+
+def test_atlas_slash_frame_names_filter_bob_list(qapp, tmp_path: Path):
+    from PIL import Image
+    from PySide6.QtWidgets import QDockWidget
+
+    from rozgefac.app import AppCore
+    from rozgefac.plugins.builtin_asset_browser.properties_panel import PropertiesPanel
+    from rozgefac.plugins.builtin_bob_browser.panel import BobBrowserPanel
+    from rozgefac.services.bob_prefabs import list_bob_prefabs
+
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    Image.new("RGBA", (32, 8), (20, 180, 40, 255)).save(assets / "sheet.png")
+    (assets / "pack.xml").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<TextureAtlas imagePath="sheet.png" width="32" height="8">\n'
+        '    <sprite n="assets/fish" x="0" y="0" w="16" h="8"/>\n'
+        '    <sprite n="assets/ship1" x="16" y="0" w="16" h="8"/>\n'
+        "</TextureAtlas>\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "rozgefac_assets.has").write_text(
+        '#import atlas "assets/pack.xml" as pack planes=5;\n',
+        encoding="utf-8",
+    )
+
+    core = AppCore()
+    window = core.bootstrap(qapp)
+    try:
+        core.open_project_dir(tmp_path)
+        xml = assets / "pack.xml"
+        core.services.get("selection").select(xml)
+        props = window.findChild(QDockWidget, "properties").widget()
+        bob = window.findChild(QDockWidget, "bob_browser").widget()
+        assert isinstance(props, PropertiesPanel)
+        assert isinstance(bob, BobBrowserPanel)
+        assert [item.frame for item in list_bob_prefabs(tmp_path)] == [
+            "assets/fish",
+            "assets/ship1",
+        ]
+
+        _set_atlas_frame_checked(props, "assets/ship1", False)
+        qapp.processEvents()
+        has_text = (tmp_path / "rozgefac_assets.has").read_text(encoding="utf-8")
+        assert "sprites=assets/fish" in has_text
+        assert [item.frame for item in list_bob_prefabs(tmp_path)] == ["assets/fish"]
+        assert bob._list.count() == 1
+        assert bob._list.item(0).text() == "pack/assets/fish"
+
+        core.services.get("selection").notify_project_changed()
+        assert _checked_atlas_frames(props) == ["assets/fish"]
+        props._apply_properties()
+        assert "sprites=assets/fish" in (tmp_path / "rozgefac_assets.has").read_text(
+            encoding="utf-8"
+        )
+    finally:
+        window.close()
+
+
+def test_screen_selection_is_tile_or_bob_or_nothing(qapp, tmp_path: Path):
+    from PIL import Image
+
+    from rozgefac.app import AppCore
+    from rozgefac.plugins.builtin_scr_editor.editor import ScrEditor
+    from rozgefac.services.bob_prefabs import BobPrefab
+
+    src = SCREENS / "maze_lores.scr"
+    dest = tmp_path / "maze_lores.scr"
+    shutil.copy(src, dest)
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    shutil.copy(SCREENS / "assets" / "maze_tiles.png", assets / "maze_tiles.png")
+    Image.new("RGBA", (16, 16), (200, 40, 40, 255)).save(assets / "hero.png")
+    (tmp_path / "rozgefac_assets.has").write_text(
+        '#import bob "assets/hero.png" as hero planes=5;\n',
+        encoding="utf-8",
+    )
+
+    core = AppCore()
+    window = core.bootstrap(qapp)
+    try:
+        core.open_project_dir(tmp_path)
+        window.open_document(str(dest))
+        editor = window._tabs.currentWidget()
+        assert isinstance(editor, ScrEditor)
+        assert editor.selection_text() == "Selected: nothing"
+        assert editor._palette.currentRow() == -1
+        before = [row[:] for row in editor._map]
+        editor._on_canvas_pressed(24, 24)
+        editor._on_canvas_released(24, 24)
+        assert editor._map == before
+        assert editor.selection_text() == "Selected: nothing"
+
+        editor._palette.setCurrentRow(0)
+        assert editor.selection_text() == "Selected: tile 1"
+        editor._on_canvas_pressed(24, 24)
+        editor._on_canvas_released(24, 24)
+        assert editor._map[1][1] == 1
+
+        prefab = BobPrefab(
+            kind="bob",
+            label="hero",
+            source_path="assets/hero.png",
+            planes=5,
+            palette_label="hero_palette",
+        )
+        placed = editor.place_prefab(prefab, 80, 80)
+        assert placed is not None
+        assert editor.selection_text() == "Selected: BOB hero"
+        assert editor._palette.currentRow() == -1
+        painted = editor._map[1][1]
+        editor._on_canvas_pressed(24, 24)
+        editor._on_canvas_released(24, 24)
+        assert editor._map[1][1] == painted
+        assert editor.selection_text() == "Selected: nothing"
+
+        editor._on_canvas_pressed(84, 84)
+        editor._bob_moved = True
+        editor._on_canvas_released(84, 84)
+        assert editor.selection_text() == "Selected: BOB hero"
+        editor._palette.setCurrentRow(0)
+        assert editor._selected_bob is None
+        assert editor.selection_text() == "Selected: tile 1"
+
+        core.services.get("screen_edit").arm_prefab(prefab)
+        assert editor._selected_bob is None
+        assert editor._palette.currentRow() == -1
+        assert editor.selection_text() == "Selected: place hero"
+        editor._on_canvas_pressed(120, 40)
+        assert editor.selection_text() == "Selected: BOB hero_2"
+        assert editor._map[2][7] == before[2][7]
     finally:
         window.close()

@@ -1,6 +1,6 @@
 // Shared screen runtime for .scr documents.
-// Sets mode 0 (320x256x32) or mode 1 (640x256x16) and paints a solid COLOR0
-// backdrop or a full-screen picture into both double buffers.
+// Sets mode 0 (320x256x32) or mode 1 (640x256x16) and paints a solid
+// color-register backdrop or a full-screen picture into both double buffers.
 // Format 2 mazes stamp 16 or 32 pixel tiles over the lores backdrop.
 // Format 3 DOUBLEBUFFER no paints the current buffer only.
 // This module does not call TakeSystem, and it does not contain the frame loop.
@@ -9,10 +9,10 @@
 #pragma lockreg(a5);
 
 extern func SetGraphicsMode(mode: int) -> int;
-extern func ClearScreen() -> int;
-extern func SetColor(idx: int, value: int) -> int;
+extern func FillScreen(index: int) -> int;
+extern func CopyScreen(picture: ptr) -> int;
+extern func CopyScreenTo(dest: ptr) -> int;
 extern func LoadPalette(palette: ptr, count: int) -> int;
-extern func ShowPicture(picture: ptr) -> int;
 extern func SwapScreen() -> int;
 extern func BlitTile(tileset: ptr, index0: int, tile_w: int, tile_h: int, planes: int, dest: int, dest_bpr: int, x: int, y: int) -> int;
 extern var gfx_current_screen_ptr: int;
@@ -26,6 +26,12 @@ public ScrShowColorOnce;
 public ScrShowPictureOnce;
 public ScrDrawMapOnce;
 public ScrShowTilesOnce;
+public ScrCaptureBackdrop;
+public ScrBackdrop;
+
+// One mode-1 buffer. Mode 0 uses the first 51200 bytes.
+bss_chip scr_backdrop_chip:
+    scr_backdrop.b[81920]
 
 code screen_runtime:
 
@@ -39,24 +45,38 @@ code screen_runtime:
         return SetGraphicsMode(mode);
     }
 
-    proc ScrPaintBothColor() -> void
+    proc ScrFillIndex(index: int) -> int
     {
-        call ClearScreen();
+        return FillScreen(index);
+    }
+
+    proc ScrPaintBothColor(index: int) -> int
+    {
+        var result: int;
+
+        result = ScrFillIndex(index);
+        if (result < 0) {
+            return -1;
+        }
         call SwapScreen();
-        call ClearScreen();
+        result = ScrFillIndex(index);
+        if (result < 0) {
+            return -1;
+        }
         call SwapScreen();
+        return result;
     }
 
     proc ScrPaintBothPicture(pic: ptr) -> int
     {
         var result: int;
 
-        result = ShowPicture(pic);
+        result = CopyScreen(pic);
         if (result < 0) {
             return -1;
         }
         call SwapScreen();
-        result = ShowPicture(pic);
+        result = CopyScreen(pic);
         if (result < 0) {
             return -1;
         }
@@ -64,11 +84,9 @@ code screen_runtime:
         return 0;
     }
 
-    proc ScrShowColor(rgb: int) -> int
+    proc ScrShowColor(index: int) -> int
     {
-        call SetColor(0, rgb);
-        call ScrPaintBothColor();
-        return 0;
+        return ScrPaintBothColor(index);
     }
 
     proc ScrShowPicture(pic: ptr, palette: ptr, color_count: int) -> int
@@ -132,17 +150,15 @@ code screen_runtime:
         return ScrDrawMap(tileset, map, tile, map_w, map_h, planes);
     }
 
-    proc ScrShowColorOnce(rgb: int) -> int
+    proc ScrShowColorOnce(index: int) -> int
     {
-        call SetColor(0, rgb);
-        call ClearScreen();
-        return 0;
+        return ScrFillIndex(index);
     }
 
     proc ScrShowPictureOnce(pic: ptr, palette: ptr, color_count: int) -> int
     {
         call LoadPalette(palette, color_count);
-        return ShowPicture(pic);
+        return CopyScreen(pic);
     }
 
     proc ScrDrawMapOnce(tileset: ptr, map: word*, tile: int, map_w: int, map_h: int, planes: int) -> int
@@ -159,4 +175,17 @@ code screen_runtime:
     {
         call LoadPalette(palette, color_count);
         return ScrDrawMapOnce(tileset, map, tile, map_w, map_h, planes);
+    }
+
+    proc ScrCaptureBackdrop() -> int
+    {
+        return CopyScreenTo(&scr_backdrop);
+    }
+
+    proc ScrBackdrop() -> int
+    {
+        var dest: int;
+
+        dest = &scr_backdrop;
+        return dest;
     }

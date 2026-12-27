@@ -25,6 +25,7 @@ from rozgefac.services.has_build import HasBuildService
 from rozgefac.services.emulator_launch import EmulatorLaunchService
 from rozgefac.services.ide_settings import IdeSettingsService, remember_recent_project
 from rozgefac.services.musashi_debug import DebugSessionService
+from rozgefac.services.anim_edit import AnimEditService
 from rozgefac.services.screen_edit import ScreenEditService
 from rozgefac.services.selection import SelectionService
 from rozgefac.services.toolchain import load_app_toolchain
@@ -53,6 +54,7 @@ class AppCore:
         build = HasBuildService(self.window)
         selection = SelectionService(self.window)
         screen_edit = ScreenEditService(self.window)
+        anim_edit = AnimEditService(self.window)
         ide_settings = IdeSettingsService(self.window)
         debug = DebugSessionService(self.window)
         emulator = EmulatorLaunchService(self.window)
@@ -61,6 +63,7 @@ class AppCore:
         self.services.register("build", build)
         self.services.register("selection", selection)
         self.services.register("screen_edit", screen_edit)
+        self.services.register("anim_edit", anim_edit)
         self.services.register("ide_settings", ide_settings)
         self.services.register("debug", debug)
         self.services.register("emulator", emulator)

@@ -1213,7 +1213,9 @@ operands natively.
 Compile-time conversion of PNGs, TexturePacker XML atlases, Tiled maps,
 C64 charsets, ProTracker MODs, and sound samples. Generated `.s` files land
 under `build/gen` (override with `--asset-outdir`; force rebuild with
-`--force-assets`) and are `INCLUDE`d into the compiler output. Graphics labels
+`--force-assets`) and are `INCLUDE`d into the compiler output. Assemble with
+vasm `-I build -I build/gen` so atlas masters can include sibling fragments.
+Graphics labels
 are addressable with `&label`. **`music` / `sound` labels are integer table
 IDs** for `PlayMusic` / `PlaySound` (not `&` pointers); see `lib/audio.s` and
 [LIBRARY_REFERENCE.md](LIBRARY_REFERENCE.md#audios--has-music--sfx-ptplayer-wrappers).

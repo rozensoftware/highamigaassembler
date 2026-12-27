@@ -31,6 +31,7 @@ def test_file_matches_filter(tmp_path: Path):
     obj = root / "build" / "main.o"
     png = root / "assets" / "x.png"
     scr = root / "room.scr"
+    anim = root / "walk.anim"
     has.write_text("x\n")
     asm.parent.mkdir()
     asm.write_text("rts\n")
@@ -38,9 +39,11 @@ def test_file_matches_filter(tmp_path: Path):
     png.parent.mkdir()
     png.write_bytes(b"x")
     scr.write_text("SCREEN room\n", encoding="utf-8")
+    anim.write_text("ANIM walk\n", encoding="utf-8")
 
     assert file_matches_filter(has, filter_id=FILTER_SOURCES, project_root=root)
     assert file_matches_filter(scr, filter_id=FILTER_SOURCES, project_root=root)
+    assert file_matches_filter(anim, filter_id=FILTER_SOURCES, project_root=root)
     assert not file_matches_filter(asm, filter_id=FILTER_SOURCES, project_root=root)
     assert file_matches_filter(asm, filter_id=FILTER_ASSEMBLY, project_root=root)
     assert not file_matches_filter(has, filter_id=FILTER_ASSEMBLY, project_root=root)

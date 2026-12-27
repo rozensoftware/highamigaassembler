@@ -80,6 +80,10 @@ class BobPropertiesDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+        base_width = self.sizeHint().width()
+        self.setMinimumWidth(base_width * 3)
+        self.resize(base_width * 3, self.sizeHint().height())
+
     def _on_delete(self) -> None:
         self._deleted = True
         super().accept()

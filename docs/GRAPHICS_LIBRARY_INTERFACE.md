@@ -150,6 +150,45 @@ Clears the current screen buffer to black.
 call ClearScreen();
 ```
 
+#### FillScreen(index: int) -> int
+Blitter-fills the current mode 0 or mode 1 buffer with palette register `index`.
+- Mode 0 accepts `0..31`. Mode 1 accepts `0..15`. Other modes return `-1`.
+- Index `0` uses `ClearScreen`.
+- Returns `0` on success, `-1` on error.
+
+```has
+if (FillScreen(31) < 0) {
+    return -1;
+}
+```
+
+#### CopyScreen(picture: ptr) -> int
+Blitter-copies a mode-sized chip-RAM picture into the current mode 0 or mode 1 buffer.
+- The source must be chip RAM and the same size as the active buffer.
+- Returns `0` on success, `-1` on a null pointer, missing screen, or unsupported mode.
+
+```has
+if (CopyScreen(&title_pic) < 0) {
+    return -1;
+}
+```
+
+#### CopyScreenTo(dest: ptr) -> int
+Blitter-copies the current mode 0 or mode 1 buffer into a chip-RAM destination
+of the same size.
+- Returns `0` on success, `-1` on a null pointer, missing screen, or unsupported mode.
+
+#### BlitScreenRect(source: ptr, x: int, y: int, w: int, h: int) -> int
+Copies a clipped rectangle from a mode-sized chip picture into the current
+mode 0 or mode 1 buffer. The horizontal span is expanded to whole words so a
+shifted BOB paste is covered. Source and destination use the interleaved
+layout of the active mode.
+- An empty clipped rectangle returns `0`.
+- Returns `-1` on a null source, missing screen, or unsupported mode.
+
+#### GetScreenBufferId() -> int
+Returns `0` or `1` for the current mode 0 or mode 1 double buffer.
+
 #### ClearPlayfield(playfield: int) -> int
 Blitter-clears only the 3 bitplanes owned by one dual-playfield layer, leaving the sibling
 playfield's bytes untouched.

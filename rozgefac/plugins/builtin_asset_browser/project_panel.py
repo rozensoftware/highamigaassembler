@@ -40,7 +40,7 @@ class ProjectPanel(QWidget):
         root = QVBoxLayout(self)
         toolbar = QHBoxLayout()
         refresh_btn = QPushButton("Refresh")
-        refresh_btn.clicked.connect(self.refresh)
+        refresh_btn.clicked.connect(self._refresh_project)
         add_btn = QPushButton("Add…")
         add_btn.setToolTip("Copy into assets/ if needed and register #import")
         add_btn.clicked.connect(self._add_asset)
@@ -51,7 +51,7 @@ class ProjectPanel(QWidget):
             self._filter_combo.addItem(label, fid)
         self._filter_combo.setToolTip(
             "All: full tree including build/ (generated .s).\n"
-            "Sources: .has and .scr files.\n"
+            "Sources: .has, .scr, and .anim files.\n"
             "Assembly: .s files only (includes build/).\n"
             "Assets: assets/ and ★-linked files."
         )
@@ -83,6 +83,12 @@ class ProjectPanel(QWidget):
         data = self._filter_combo.currentData()
         self._filter = str(data) if data else FILTER_ALL
         self.refresh()
+
+    def _refresh_project(self) -> None:
+        """Reload the tree and notify docks that list imported BOBs."""
+        self.refresh()
+        if self._selection is not None:
+            self._selection.notify_project_changed()
 
     def refresh(self) -> None:
         self._model.clear()
@@ -201,6 +207,7 @@ class ProjectPanel(QWidget):
         elif kind == "other" and suffix in {
             ".s",
             ".scr",
+            ".anim",
             ".json",
             ".toml",
             ".md",

@@ -105,7 +105,7 @@ def write_configured_screen(
     name: str,
     mode: str,
     background_kind: str,
-    color_text: str = "$000",
+    color_text: str = "0",
     image_path: str = "",
     tileset_path: str = "",
     tile_size: int = 16,
@@ -139,10 +139,10 @@ def write_configured_screen(
             project_root, Path(tileset), overwrite=overwrite_assets
         )
         rel_tiles = _rel_to_scr(dest, tileset_file)
-        color = scr_export.parse_rgb4(color_text, 0)
+        color = scr_export.parse_color_index(color_text, 0, mode)
         cols, rows = scr_export.map_size_for_tile(int(tile_size))
         lines[1] = "FORMAT 2"
-        lines.append(f"BACKGROUND COLOR ${color:03X}")
+        lines.append(f"BACKGROUND COLOR {color}")
         lines.append(f'TILESET "{rel_tiles}"')
         lines.append(f"TILE {int(tile_size)}")
         lines.append("MAP")
@@ -157,8 +157,8 @@ def write_configured_screen(
         if dither and dither != "fs":
             lines.append(f"DITHER {dither}")
     else:
-        color = scr_export.parse_rgb4(color_text, 0)
-        lines.append(f"BACKGROUND COLOR ${color:03X}")
+        color = scr_export.parse_color_index(color_text, 0, mode)
+        lines.append(f"BACKGROUND COLOR {color}")
 
     text = "\n".join(lines) + "\n"
     dest.write_text(text, encoding="utf-8")
@@ -198,7 +198,7 @@ class ScreenConfigForm(QWidget):
         self._bg_kind = QComboBox()
         self._bg_kind.addItem("Color", "color")
         self._bg_kind.addItem("Image", "image")
-        self._color = QLineEdit("$000")
+        self._color = QComboBox()
         self._image_path = QLineEdit()
         image_row = QHBoxLayout()
         image_row.addWidget(self._image_path, 1)
@@ -227,7 +227,7 @@ class ScreenConfigForm(QWidget):
         form.addRow("Name", self._name)
         form.addRow("Mode", self._mode)
         form.addRow("Background", self._bg_kind)
-        form.addRow("Color", self._color)
+        form.addRow("Color register", self._color)
         form.addRow("Image", image_row)
         form.addRow("Dither", self._dither)
         form.addRow("Tileset", tileset_row)
@@ -264,6 +264,24 @@ class ScreenConfigForm(QWidget):
         self._dither.setEnabled(image)
         if tiles:
             self._bg_kind.setCurrentIndex(0)
+        self._rebuild_color_choices()
+
+    def _rebuild_color_choices(self) -> None:
+        count = 32 if self._lores() else 16
+        current = self._color.currentData()
+        index = int(current) if current is not None else 0
+        if index < 0 or index >= count:
+            index = 0
+        if self._color.count() == count and self._color.currentData() == index:
+            return
+        self._color.blockSignals(True)
+        try:
+            self._color.clear()
+            for i in range(count):
+                self._color.addItem(f"COLOR {i}", i)
+            self._color.setCurrentIndex(index)
+        finally:
+            self._color.blockSignals(False)
 
     def _browse_image(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -297,7 +315,7 @@ class ScreenConfigForm(QWidget):
             name=self.name(),
             mode=str(self._mode.currentData()),
             background_kind=str(self._bg_kind.currentData()),
-            color_text=self._color.text(),
+            color_text=str(self._color.currentData() if self._color.currentData() is not None else 0),
             image_path=self._image_path.text().strip(),
             tileset_path=self._tileset_path.text().strip() if self._lores() else "",
             tile_size=int(self._tile_size.currentData()),

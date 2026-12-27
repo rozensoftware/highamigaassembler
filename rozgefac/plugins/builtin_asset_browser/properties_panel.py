@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
@@ -93,8 +93,13 @@ class PropertiesPanel(QWidget):
 
         self._selected: Path | None = None
         self._current_entry_path: str | None = None
+        self._applying_atlas_frames = False
+        self._atlas_apply_timer = QTimer(self)
+        self._atlas_apply_timer.setSingleShot(True)
+        self._atlas_apply_timer.timeout.connect(self._flush_atlas_selection)
         self._clear_controls(keep_path=False)
         self._prop_kind.currentIndexChanged.connect(self._on_prop_kind_changed)
+        self._prop_opts.atlas_selection_changed.connect(self._on_atlas_selection_changed)
 
         if self._selection is not None:
             self._selection.path_selected.connect(self._on_path_selected)
@@ -201,6 +206,16 @@ class PropertiesPanel(QWidget):
     def _load_properties_for(self, path: Path) -> None:
         project = self._host.project
         # Always keep path; clear settings until we know there is an entry.
+        previous = self._applying_atlas_frames
+        self._applying_atlas_frames = True
+        try:
+            self._load_properties_for_unlocked(path)
+        finally:
+            self._applying_atlas_frames = previous
+
+    def _load_properties_for_unlocked(self, path: Path) -> None:
+        project = self._host.project
+        # Always keep path; clear settings until we know there is an entry.
         self._clear_controls(keep_path=True)
         self._set_path(path)
 
@@ -286,13 +301,9 @@ class PropertiesPanel(QWidget):
         if other is not None and other.path.replace("\\", "/") != self._current_entry_path:
             label = unique_label(reg, label)
             self._prop_label.setText(label)
-        if kind == "atlas" and self._prop_opts.atlas_filter_needs_selection():
-            QMessageBox.warning(
-                self,
-                "Properties",
-                "Frame filter is on but no frames are checked.\n"
-                "Select at least one frame, or turn off “Import only selected frames”.",
-            )
+        option_error = self._prop_opts.options_error()
+        if option_error:
+            QMessageBox.warning(self, "Properties", option_error)
             return
         options = self._prop_opts.to_options_string()
         updated = update_entry(
@@ -315,3 +326,33 @@ class PropertiesPanel(QWidget):
             self._meta.setText(
                 (self._meta.text() + "\nTip: link audio+ptplayer libs in rozgefac.mk").strip()
             )
+
+    def _on_atlas_selection_changed(self) -> None:
+        """Queue the atlas checklist write until the click event has finished.
+
+        Applying immediately rebuilds this form and destroys the QListWidget
+        while Qt is still inside ``itemChanged`` / ``mouseReleaseEvent``.
+        """
+        if self._applying_atlas_frames:
+            return
+        if str(self._prop_kind.currentData() or "") != "atlas":
+            return
+        if not self._current_entry_path:
+            return
+        self._atlas_apply_timer.start(0)
+
+    def _flush_atlas_selection(self) -> None:
+        """Write atlas frame checks into #import and refresh the BOBs list."""
+        if self._applying_atlas_frames:
+            return
+        if str(self._prop_kind.currentData() or "") != "atlas":
+            return
+        if not self._current_entry_path:
+            return
+        if self._prop_opts.atlas_filter_needs_selection():
+            return
+        self._applying_atlas_frames = True
+        try:
+            self._apply_properties()
+        finally:
+            self._applying_atlas_frames = False

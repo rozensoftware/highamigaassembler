@@ -148,3 +148,31 @@ def test_master_include_places_shared_palette_before_bob_files(tmp_path: Path) -
     palette_include = master.index('\tINCLUDE\t"walk_palette.s"')
     first_bob_include = master.index('\tINCLUDE\t"walk_walk_0.s"')
     assert palette_include < first_bob_include
+
+
+def test_palette_alias_does_not_collide_with_palette_named_frame(tmp_path: Path) -> None:
+    atlas_path = tmp_path / "pack.png"
+    Image.new("RGBA", (2, 1), (255, 0, 0, 255)).save(atlas_path)
+    xml_path = tmp_path / "pack.xml"
+    xml_path.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<TextureAtlas imagePath="pack.png">
+    <sprite n="tile" x="0" y="0" w="1" h="1"/>
+    <sprite n="tile_palette" x="1" y="0" w="1" h="1"/>
+</TextureAtlas>
+""",
+        encoding="utf-8",
+    )
+
+    process_atlas(
+        str(xml_path),
+        out_dir=str(tmp_path),
+        force=True,
+        shared_palette_label="pack_palette",
+    )
+
+    tile = (tmp_path / "pack_tile.s").read_text(encoding="utf-8")
+    named = (tmp_path / "pack_tile_palette.s").read_text(encoding="utf-8")
+    assert "pack_tile_palette EQU pack_palette" not in tile
+    assert "pack_tile_palette:" in named
+    assert "\tDC.L\tpack_tile_data, pack_tile_mask, pack_palette" in tile

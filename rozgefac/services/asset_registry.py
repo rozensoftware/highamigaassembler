@@ -99,6 +99,8 @@ def guess_kind(path: Path) -> str:
     suffix = path.suffix.lower()
     if suffix == ".scr":
         return "screen"
+    if suffix == ".anim":
+        return "animation"
     if suffix == ".mod":
         return "music"
     if suffix in {".raw", ".8svx"}:
@@ -264,9 +266,15 @@ def serialize_options(kind: str, values: dict) -> str:
         if dither != "none":
             kv("dither", dither)
         flag("add_word")
-        # shared_palette defaults True in HAS — emit when True for visibility
-        if vals.get("shared_palette", True):
+        # HAS defaults omitted shared_palette to on. Write the off state
+        # explicitly so unchecking the box is saved and used.
+        shared = vals.get("shared_palette", True)
+        if isinstance(shared, str):
+            shared = shared.lower() not in {"0", "false", "no", "off"}
+        if shared:
             parts.append("shared_palette")
+        else:
+            kv("shared_palette", "no")
         flag("dedupe")
         flag("restore_original_size")
         if vals.get("sprites"):

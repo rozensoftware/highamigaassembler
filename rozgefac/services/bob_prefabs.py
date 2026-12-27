@@ -1,4 +1,4 @@
-"""Enumerate placeable BOB prefabs from ``rozgefac_assets.has``."""
+"""Enumerate placeable BOB prefabs from ``rozgefac_assets.has`` and `.anim` clips."""
 
 from __future__ import annotations
 
@@ -15,9 +15,9 @@ BOB_MIME = "application/x-rozgefac-bob-prefab"
 
 @dataclass(frozen=True)
 class BobPrefab:
-    """One reusable BOB definition: a `#import bob` or one atlas frame."""
+    """One reusable BOB definition: a `#import bob`, atlas frame, or `.anim` clip."""
 
-    kind: str  # "bob" | "atlas"
+    kind: str  # "bob" | "atlas" | "anim"
     label: str
     source_path: str
     frame: Optional[str] = None
@@ -33,6 +33,8 @@ class BobPrefab:
 
     @property
     def display_name(self) -> str:
+        if self.kind == "anim":
+            return f"anim:{self.label}"
         if self.frame:
             return f"{self.atlas_label}/{self.frame}"
         return self.label
@@ -67,7 +69,74 @@ def _sprite_allowed(name: str, sprites_opt) -> bool:
     return name in allowed or Path(name).stem in allowed
 
 
-def list_bob_prefabs(project_root: Path | str | None) -> list[BobPrefab]:
+def _load_anim_export():
+    try:
+        from tools import anim_export
+
+        return anim_export
+    except ImportError:
+        import sys
+
+        root = Path(__file__).resolve().parents[2]
+        root_s = str(root)
+        if root_s not in sys.path:
+            sys.path.insert(0, root_s)
+        from tools import anim_export
+
+        return anim_export
+
+
+def list_anim_prefabs(project_root: Path | str | None) -> list[BobPrefab]:
+    """Return saved `.anim` clips as placeable prefabs."""
+    if project_root is None:
+        return []
+    root = Path(project_root)
+    if not root.is_dir():
+        return []
+    anim_export = _load_anim_export()
+    prefabs: list[BobPrefab] = []
+    try:
+        docs = anim_export.collect_project_anims(root, require_frames=False)
+    except anim_export.AnimError:
+        return []
+    bob_frames = {
+        item.label: item
+        for item in list_bob_prefabs(root, include_anims=False)
+    }
+    for doc in docs:
+        first = doc.frames[0] if doc.frames else None
+        source = ""
+        if doc.source_path is not None:
+            try:
+                source = doc.source_path.resolve().relative_to(root.resolve()).as_posix()
+            except ValueError:
+                source = doc.source_path.as_posix()
+        frame_prefab = bob_frames.get(first.prefab) if first is not None else None
+        prefabs.append(
+            BobPrefab(
+                kind="anim",
+                label=doc.name,
+                source_path=source,
+                frame=first.prefab if first is not None else None,
+                atlas_label=None,
+                planes=frame_prefab.planes if frame_prefab is not None else 5,
+                palette_label=(
+                    frame_prefab.palette_label if frame_prefab is not None else ""
+                ),
+                sheet_path=frame_prefab.sheet_path if frame_prefab is not None else None,
+                sheet_x=frame_prefab.sheet_x if frame_prefab is not None else 0,
+                sheet_y=frame_prefab.sheet_y if frame_prefab is not None else 0,
+                sheet_w=frame_prefab.sheet_w if frame_prefab is not None else 0,
+                sheet_h=frame_prefab.sheet_h if frame_prefab is not None else 0,
+                rotated=frame_prefab.rotated if frame_prefab is not None else False,
+            )
+        )
+    return prefabs
+
+
+def list_bob_prefabs(
+    project_root: Path | str | None, *, include_anims: bool = True
+) -> list[BobPrefab]:
     """Return linked bob and atlas-frame prefabs for a project."""
     if project_root is None:
         return []
@@ -123,6 +192,8 @@ def list_bob_prefabs(project_root: Path | str | None) -> list[BobPrefab]:
                     rotated=bool(sprite["rotated"]),
                 )
             )
+    if include_anims:
+        prefabs.extend(list_anim_prefabs(root))
     return prefabs
 
 
@@ -133,13 +204,13 @@ def prefab_from_mime(payload: str) -> Optional[BobPrefab]:
         return None
     kind, label, source = parts[0], parts[1], parts[2]
     frame = parts[3] if len(parts) > 3 and parts[3] else None
-    if kind not in {"bob", "atlas"} or not label or not source:
+    if kind not in {"bob", "atlas", "anim"} or not label or not source:
         return None
     return BobPrefab(
         kind=kind,
         label=label,
         source_path=source,
-        frame=frame,
+        frame=frame if kind != "anim" else frame,
         palette_label=f"{label}_palette",
     )
 

@@ -359,6 +359,22 @@ def quantize_image(png_path_or_image, planes: int = 5, use_dither: bool = False)
     }
 
 
+def _palette_alias_labels(all_labels, occupied_labels=None):
+    """Return labels whose `{label}_palette` alias can be emitted safely.
+
+    A frame named ``tile_palette`` owns that assembly symbol, so a sibling
+    frame named ``tile`` must not also export ``tile_palette EQU ...``.
+    """
+    occupied = set(occupied_labels or ())
+    safe = []
+    for label in all_labels:
+        alias = f"{label}_palette"
+        if alias in occupied:
+            continue
+        safe.append(label)
+    return safe
+
+
 def export_bob_asm_from_quantized(
     src_name: str,
     out_label: str,
@@ -369,6 +385,7 @@ def export_bob_asm_from_quantized(
     add_word: bool = False,
     alias_labels=None,
     shared_palette_label: Optional[str] = None,
+    occupied_labels=None,
 ) -> str:
     """Export assembly using pre-quantized indices and a shared palette.
 
@@ -392,6 +409,7 @@ def export_bob_asm_from_quantized(
     lines = []
     alias_labels = alias_labels or []
     all_labels = [out_label, *alias_labels]
+    palette_alias_labels = _palette_alias_labels(all_labels, occupied_labels)
     data_label = f"{out_label}_data"
     mask_label = f"{out_label}_mask"
     palette_label = f"{out_label}_palette"
@@ -402,17 +420,31 @@ def export_bob_asm_from_quantized(
     lines.append(f"\tCNOP\t0,4")
     exported_labels = []
     for label in all_labels:
-        exported_labels.extend([label, f"{label}_data", f"{label}_mask", f"{label}_palette"])
+        exported_labels.extend([label, f"{label}_data", f"{label}_mask"])
+        if label in palette_alias_labels:
+            exported_labels.append(f"{label}_palette")
+        elif not shared_palette_label:
+            exported_labels.append(f"{label}_colors")
     lines.append(f"\tXDEF\t{', '.join(exported_labels)}")
 
     max_colors = 2 ** planes
-    palette_label = shared_palette_label or f"{out_label}_palette"
     if shared_palette_label:
+        palette_label = shared_palette_label
         lines.append(f"; External shared palette: {shared_palette_label}")
-        lines.extend(f"{label}_palette EQU {shared_palette_label}" for label in all_labels)
+        lines.extend(
+            f"{label}_palette EQU {shared_palette_label}"
+            for label in palette_alias_labels
+        )
         lines.append("")
     else:
-        lines.extend(f"{label}_palette:" for label in all_labels)
+        local_palette_names = []
+        for label in all_labels:
+            if label in palette_alias_labels:
+                local_palette_names.append(f"{label}_palette")
+            else:
+                local_palette_names.append(f"{label}_colors")
+        palette_label = local_palette_names[0]
+        lines.extend(f"{name}:" for name in local_palette_names)
         for i in range(0, min(max_colors, len(final_palette) // 3)):
             # Use rounding to better match amigeconv's conversion
             r = int(round(final_palette[i * 3] / 17.0))

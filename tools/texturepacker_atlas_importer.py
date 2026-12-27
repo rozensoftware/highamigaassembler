@@ -358,6 +358,7 @@ def write_bob_file(
     add_word: bool,
     alias_labels: Optional[List[str]] = None,
     shared_palette_label: Optional[str] = None,
+    occupied_labels: Optional[List[str]] = None,
 ) -> Dict:
     """Write a BOB assembly include file for one sprite. Returns metadata dict."""
     out_file.parent.mkdir(parents=True, exist_ok=True)
@@ -367,6 +368,7 @@ def write_bob_file(
         indices_by_row, shared_palette, has_transparent,
         planes=planes, add_word=add_word, alias_labels=alias_labels,
         shared_palette_label=shared_palette_label,
+        occupied_labels=occupied_labels,
     )
 
     with open(out_file, 'w', encoding='utf-8') as f:
@@ -584,6 +586,9 @@ def process_atlas(
 
     # ---- Step 3: Generate one BOB file per sprite ----
     results: List[Tuple[Path, str, Dict]] = []
+    occupied_labels = [_safe_label(sprite['n'], prefix) for sprite in valid_sprites]
+    if shared_palette_label:
+        occupied_labels.append(shared_palette_label)
 
     if deduplicate_frames:
         quantized_frames = [
@@ -608,7 +613,7 @@ def process_atlas(
             meta = write_bob_file(
                 out_file, name, label, quantized_frames[canonical_index],
                 shared_palette, has_transparent, planes, add_word, aliases,
-                shared_palette_label,
+                shared_palette_label, occupied_labels,
             )
 
             for index in frame_indices:
@@ -642,7 +647,8 @@ def process_atlas(
                 xml_mtime = xml_p.stat().st_mtime
                 atlas_mtime = atlas_png_path.stat().st_mtime
                 script_mtime = Path(__file__).stat().st_mtime
-                if out_mtime >= max(xml_mtime, atlas_mtime, script_mtime):
+                bob_mtime = Path(__file__).with_name('bob_importer.py').stat().st_mtime
+                if out_mtime >= max(xml_mtime, atlas_mtime, script_mtime, bob_mtime):
                     output_text = out_file.read_text(encoding='utf-8')
                     has_external_palette = '; External shared palette:' in output_text
                     if ('; Alias labels:' in output_text
@@ -688,6 +694,7 @@ def process_atlas(
             out_file, name, label, indices_by_row,
             shared_palette, has_transparent, planes, add_word,
             shared_palette_label=shared_palette_label,
+            occupied_labels=occupied_labels,
         )
         meta['trimmed'] = s.get('trimmed', False)
         meta['rotated'] = s.get('rotated', False)

@@ -423,7 +423,7 @@ class MainWindow(QMainWindow):
             self,
             "Open File",
             str(self._core.project.root or Path.cwd()),
-            "HAS / Screens / Assets (*.has *.scr *.png *.iff *.wav *.mp3 *.mod);;All (*.*)",
+            "HAS / Screens / Animations / Assets (*.has *.scr *.anim *.png *.iff *.wav *.mp3 *.mod);;All (*.*)",
         )
         if path:
             self.open_document(path)

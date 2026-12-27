@@ -40,7 +40,7 @@ HASC := $(PYTHON) -m hasc.cli
 HASC_FLAGS := --asset-outdir $(BUILD_DIR)/gen --force-assets
 VASM := {cfg.vasm}
 VLINK := {cfg.vlink}
-VASM_FLAGS := -m68000 -Fhunk -kick1hunks -I$(LIB_DIR)
+VASM_FLAGS := -m68000 -Fhunk -kick1hunks -I$(LIB_DIR) -I$(BUILD_DIR) -I$(BUILD_DIR)/gen
 VLINK_FLAGS := -bamigahunk -Bstatic
 
 MAIN_HAS := {main_has}

@@ -4,7 +4,65 @@ All notable changes to the HAS (High Assembler) project will be documented in th
 
 ## [Unreleased]
 
+### Changed
+
+- **Screen editor selection**: only one tile, placed BOB or animation, or
+  nothing is selected. The editor shows **Selected:**…, and a canvas click
+  paints a tile only while a tile or erase is selected.
+- **Screen editor plays placed animations**: a dropped `.anim` clip plays on the
+  canvas at 50 Hz with the clip delay and Loop / One shot. Frame changes leave
+  the `.scr` document clean.
+- **Screen runtime fills and picture copies use the blitter**: `FillScreen` and
+  `CopyScreen` in `lib/graphics.s` replace the CPU plane loops. Animated
+  `.scr` screens capture the clean backdrop once, then each tick restores
+  only the previous BOB rectangles and pastes the visible BOBs again, so a
+  placed clip can advance at the game tick rate.
+- **BOB properties dialog**: clicking a placed BOB or animation opens a dialog
+  three times as wide as its content hint.
+- **`.scr` color backgrounds use a register index**: `BACKGROUND COLOR` is a
+  palette register (`0..31` lores, `0..15` hires), not an RGB4 value. The
+  Screen editor and **Add Asset…** Kind **Screen** pick `COLOR n`.
+  `ScrShowColor` fills the bitplanes with that index so a tileset or BOB
+  palette supplies the visible backdrop.
+
+### Fixed
+
+- **RozGEfAC import option aliases**: Properties and Add Asset load compiler
+  aliases such as tileset `tile_width` / `tile_height`, image `mode=640x256x16`,
+  tilemap `index_size=byte`, and atlas `sprites=` lists separated by `+`.
+  Apply writes the canonical names and keeps the loaded values. Clearing an
+  optional field removes that option again.
+- **RozGEfAC atlas `shared_palette`**: Properties shows the HAS default when
+  the option is omitted. Unchecking it writes `shared_palette=no`, and the
+  atlas import uses a palette per frame.
+- **RozGEfAC new animation**: **Add Asset…** Kind **Animation** creates the
+  named `.anim` even when another animation is selected in the Project tree.
+- **RozGEfAC atlas checklist**: unchecking a TexturePacker frame in
+  **Properties** updates the import and leaves the editor running.
+- **RozGEfAC atlas frame import**: checking or unchecking TexturePacker frames
+  updates the atlas `#import` `sprites=` list, the **BOBs** paste list, and the
+  Properties checklist after Refresh.
+
+- **BOB manager prefab cap**: `runtime/bob_manager.has` now holds 256 prefab
+  slots. A format 3 screen that catalogs more than 64 linked atlas frames no
+  longer fails `BobCatalogRegister()` and returns to DOS during `ScreenStart()`.
+
+- **RozGEfAC atlas builds**: new-project `rozgefac.mk` puts `build/` and
+  `build/gen` on the vasm include path, so atlas masters can `INCLUDE` sibling
+  generated fragments. A frame named `tile_palette` no longer collides with the
+  convenience palette alias of a sibling frame named `tile`.
+
 ### Added
+
+- **RozGEfAC animation editor**: **Add Asset…** Kind **Animation** writes
+  `assets/<name>.anim`. The Animation editor builds a clip from linked
+  `#import bob` PNGs and TexturePacker atlas frames, with delay, Loop / One
+  shot, and a 50 Hz preview. Saved clips appear in the **BOBs** dock.
+  Format 3 `.scr` files place them as `ANIM` instances. Show creates and
+  plays each clip; after companion `action` stays, generated
+  `scr_<name>_animate` ticks, redraws, and swaps. Release calls
+  `BobMgrReset()`, which now `DestroyBobAnimation`s animation slots. See
+  [Screen files](SCREEN_FILE.md).
 
 - **HAS string literals in expressions**: `"player"` evaluates to a pointer to
   an interned NUL-terminated string, so calls such as `BobFind("player")`

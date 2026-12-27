@@ -8,11 +8,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import QPoint, QRect, Qt, Signal
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QDragEnterEvent,
     QDropEvent,
+    QIcon,
     QImage,
     QKeyEvent,
     QMouseEvent,
@@ -45,6 +46,7 @@ from rozgefac.ui.bob_properties_dialog import BobPropertiesDialog
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 MODE_LORES = "320x256x32"
 MODE_HIRES = "640x256x16"
+PAL_TICK_MS = 20
 
 
 def screen_name_from_filename(text: str) -> Optional[str]:
@@ -61,7 +63,7 @@ def default_scr_text(name: str) -> str:
         f"SCREEN {name}\n"
         "FORMAT 1\n"
         f"MODE {MODE_LORES}\n"
-        "BACKGROUND COLOR $000\n"
+        "BACKGROUND COLOR 0\n"
     )
 
 
@@ -91,11 +93,53 @@ def _import_scr_export(host: HostAPI):
         raise
 
 
+def _import_anim_export(host: HostAPI):
+    try:
+        from tools import anim_export
+        return anim_export
+    except ImportError:
+        roots = []
+        try:
+            cfg = host.project.toolchain()
+            has_root = cfg.resolved_has_root()
+            if has_root:
+                roots.append(Path(has_root))
+        except Exception:  # noqa: BLE001
+            pass
+        roots.append(Path(__file__).resolve().parents[3])
+        for root in roots:
+            root_s = str(root)
+            if root_s not in sys.path:
+                sys.path.insert(0, root_s)
+            try:
+                from tools import anim_export
+                return anim_export
+            except ImportError:
+                continue
+        raise
+
+
+# Default SetGraphicsMode copper palettes from lib/graphics.s.
+DEFAULT_PALETTE_LORES = (
+    0x000, 0xFFF, 0xF00, 0x0F0, 0x00F, 0xFF0, 0xF0F, 0x0FF,
+    0x888, 0xAAA, 0x800, 0x080, 0x008, 0x880, 0x808, 0x088,
+    0xFCC, 0xCFC, 0xCCF, 0xFC0, 0xC0F, 0x0CF, 0x640, 0x046,
+    0x604, 0x460, 0x206, 0x620, 0x062, 0x444, 0xCCC, 0xEEE,
+)
+DEFAULT_PALETTE_HIRES = DEFAULT_PALETTE_LORES[:16]
+
+
 def _rgb4_to_qcolor(value: int) -> QColor:
     r = ((value >> 8) & 0xF) * 17
     g = ((value >> 4) & 0xF) * 17
     b = (value & 0xF) * 17
     return QColor(r, g, b)
+
+
+def _palette_swatch(value: int) -> QIcon:
+    pix = QPixmap(16, 16)
+    pix.fill(_rgb4_to_qcolor(value))
+    return QIcon(pix)
 
 
 @dataclass
@@ -112,19 +156,26 @@ class PlacedBob:
     width: int = 16
     height: int = 16
     image: Optional[QImage] = None
+    kind: str = "bob"
 
 
-def _parse_rgb4_text(text: str) -> int:
-    raw = text.strip()
-    if raw.startswith("$"):
-        value = int(raw[1:], 16)
-    elif raw.lower().startswith("0x"):
-        value = int(raw, 16)
-    else:
-        value = int(raw, 10)
-    if value < 0 or value > 0xFFF:
-        raise ValueError("COLOR must be $000..$FFF")
-    return value
+@dataclass
+class _AnimPlayback:
+    """Canvas playback for one placed clip. Not stored in the `.scr`."""
+
+    raw: list[QImage]
+    frames: list[QImage]
+    index: int = 0
+    remaining: int = 1
+    delay: int = 1
+    loop: bool = True
+    mtime_ns: int = -1
+    opaque: bool = False
+    finished: bool = False
+
+
+def _default_palette(lores: bool) -> tuple[int, ...]:
+    return DEFAULT_PALETTE_LORES if lores else DEFAULT_PALETTE_HIRES
 
 
 class ScreenCanvas(QWidget):
@@ -134,6 +185,7 @@ class ScreenCanvas(QWidget):
     pointer_released = Signal(int, int)
     prefab_dropped = Signal(object, int, int)
     delete_requested = Signal()
+    clear_selection_requested = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -215,6 +267,9 @@ class ScreenCanvas(QWidget):
         if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
             self.delete_requested.emit()
             return
+        if event.key() == Qt.Key.Key_Escape:
+            self.clear_selection_requested.emit()
+            return
         super().keyPressEvent(event)
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802
@@ -255,7 +310,13 @@ class ScrEditor(QWidget):
         self._host = host
         self.path = Path(path)
         self._scr = _import_scr_export(host)
+        self._anim = _import_anim_export(host)
         self._dirty = False
+        self._anim_clips: dict[int, _AnimPlayback] = {}
+        self._backdrop: Optional[QImage] = None
+        self._anim_timer = QTimer(self)
+        self._anim_timer.setInterval(PAL_TICK_MS)
+        self._anim_timer.timeout.connect(self._step_anim_preview)
         self._loading = False
         self._assets = host.services.get("assets") if host.services.has("assets") else None
         self._bg_image: Optional[QImage] = None
@@ -265,6 +326,7 @@ class ScrEditor(QWidget):
         self._map: list[list[int]] = []
         self._selected_cell = 1
         self._erase = False
+        self._tile_choice: Optional[object] = None  # None, "erase", or map cell
         self._double_buffer = True
         self._bobs: list[PlacedBob] = []
         self._selected_bob: Optional[str] = None
@@ -286,6 +348,11 @@ class ScrEditor(QWidget):
         self._error.setStyleSheet("color: #e07070;")
         side.addWidget(self._error)
 
+        self._selection = QLabel("Selected: nothing")
+        self._selection.setWordWrap(True)
+        self._selection.setStyleSheet("color: #8ec8ff;")
+        side.addWidget(self._selection)
+
         form_box = QGroupBox("Screen")
         form = QFormLayout(form_box)
         self._name = QLineEdit()
@@ -295,7 +362,7 @@ class ScrEditor(QWidget):
         self._bg_kind = QComboBox()
         self._bg_kind.addItem("Color", "color")
         self._bg_kind.addItem("Image", "image")
-        self._color = QLineEdit("$000")
+        self._color = QComboBox()
         self._image_path = QLineEdit()
         image_row = QHBoxLayout()
         image_row.addWidget(self._image_path, 1)
@@ -305,7 +372,7 @@ class ScrEditor(QWidget):
         form.addRow("Name", self._name)
         form.addRow("Mode", self._mode)
         form.addRow("Background", self._bg_kind)
-        form.addRow("Color", self._color)
+        form.addRow("Color register", self._color)
         form.addRow("Image", image_row)
         self._double_buf = QCheckBox("Double buffered")
         self._double_buf.setChecked(True)
@@ -329,8 +396,6 @@ class ScrEditor(QWidget):
         self._tile_size.addItem("32", 32)
         self._palette = QListWidget()
         self._palette.setViewMode(QListWidget.ViewMode.IconMode)
-        from PySide6.QtCore import QSize
-
         self._palette.setIconSize(QSize(32, 32))
         self._palette.setResizeMode(QListWidget.ResizeMode.Adjust)
         self._palette.setMaximumHeight(180)
@@ -354,22 +419,26 @@ class ScrEditor(QWidget):
         self._canvas.pointer_released.connect(self._on_canvas_released)
         self._canvas.prefab_dropped.connect(self._on_prefab_dropped)
         self._canvas.delete_requested.connect(self.delete_selected_bob)
+        self._canvas.clear_selection_requested.connect(self.clear_selection)
         scroll.setWidget(self._canvas)
         root.addWidget(scroll, 1)
 
         self._name.editingFinished.connect(self._on_changed)
         self._mode.currentIndexChanged.connect(self._on_mode_changed)
         self._bg_kind.currentIndexChanged.connect(self._on_changed)
-        self._color.editingFinished.connect(self._on_changed)
+        self._color.currentIndexChanged.connect(self._on_changed)
         self._image_path.editingFinished.connect(self._on_changed)
         self._tileset_path.editingFinished.connect(self._on_tileset_edited)
         self._tile_size.currentIndexChanged.connect(self._on_tile_size_changed)
         self._palette.currentRowChanged.connect(self._on_palette_row)
         self._double_buf.toggled.connect(self._on_changed)
 
+        if self._screen_edit is not None:
+            self._screen_edit.prefab_armed.connect(self._on_prefab_armed)
         self._load_from_disk()
         if self._screen_edit is not None:
             self._screen_edit.set_active_editor(self)
+        self._refresh_selection_label()
 
     def is_dirty(self) -> bool:
         return self._dirty
@@ -437,8 +506,6 @@ class ScrEditor(QWidget):
         self._name.setText(doc.name)
         self._mode.setCurrentIndex(0 if doc.mode == MODE_LORES else 1)
         self._bg_kind.setCurrentIndex(0 if doc.background_kind == "color" else 1)
-        if doc.color is not None:
-            self._color.setText(f"${doc.color:03X}")
         self._image_path.setText(doc.image_path or "")
         self._bg_dither = doc.dither or "fs"
         self._tileset_path.setText(doc.tileset_path or "")
@@ -453,6 +520,7 @@ class ScrEditor(QWidget):
         self._double_buffer = bool(getattr(doc, "double_buffer", True))
         self._double_buf.setChecked(self._double_buffer)
         self._bobs = []
+        self._anim_clips.clear()
         for instance in getattr(doc, "bob_instances", ()):
             placed = PlacedBob(
                 name=instance.name,
@@ -464,11 +532,29 @@ class ScrEditor(QWidget):
                 visible=instance.visible,
                 priority=instance.priority,
                 opaque=instance.opaque,
+                kind="atlas" if instance.frame else "bob",
+            )
+            self._hydrate_bob(placed)
+            self._bobs.append(placed)
+        for instance in getattr(doc, "anim_instances", ()):
+            placed = PlacedBob(
+                name=instance.name,
+                prefab=instance.prefab,
+                source_path=instance.source_path,
+                x=instance.x,
+                y=instance.y,
+                visible=instance.visible,
+                priority=instance.priority,
+                opaque=instance.opaque,
+                kind="anim",
             )
             self._hydrate_bob(placed)
             self._bobs.append(placed)
         self._selected_bob = None
+        self._tile_choice = None
+        self._erase = False
         self._reload_images()
+        self._rebuild_color_choices(doc.color if doc.color is not None else 0)
         self._sync_tile_controls()
         self._rebuild_preview()
 
@@ -483,6 +569,92 @@ class ScrEditor(QWidget):
 
     def _has_tileset(self) -> bool:
         return bool(self._tileset_path.text().strip()) and self._lores()
+
+    def _selected_color_index(self) -> int:
+        data = self._color.currentData()
+        if data is None:
+            return 0
+        return int(data)
+
+    def _convert_palette_words(self, path: Path, *, colors: int, index0: str) -> list[int]:
+        from rozgefac.services.tool_loader import load_tool
+
+        palette = load_tool("amiga_palette", "amiga_palette.py")
+        result = palette.convert_image(
+            path,
+            colors=colors,
+            dither="none",
+            index0=index0,
+        )
+        return [int(word) & 0xFFF for word in result["palette_words"]]
+
+    def _prefab_palette_path(self, prefab: BobPrefab) -> Optional[Path]:
+        root = self._project_root()
+        rel = prefab.sheet_path or prefab.source_path
+        if not rel:
+            return None
+        path = Path(rel)
+        if path.is_file():
+            return path
+        if root is not None:
+            candidate = (root / rel).resolve()
+            if candidate.is_file():
+                return candidate
+        resolved = self._resolve_rel(rel)
+        return resolved if resolved.is_file() else None
+
+    def _object_palette_path(self) -> Optional[Path]:
+        if not self._bobs:
+            return None
+        bob = self._bobs[0]
+        if bob.kind == "anim":
+            root = self._project_root()
+            for prefab in list_bob_prefabs(root):
+                if prefab.kind == "anim" and prefab.label == bob.prefab and prefab.frame:
+                    for item in list_bob_prefabs(root, include_anims=False):
+                        if item.label == prefab.frame:
+                            return self._prefab_palette_path(item)
+            return None
+        prefab = self._prefab_for_bob(bob)
+        if prefab is None:
+            path = self._resolve_rel(bob.source_path)
+            return path if path.is_file() else None
+        return self._prefab_palette_path(prefab)
+
+    def _active_palette_words(self) -> list[int]:
+        lores = self._lores()
+        colors = 32 if lores else 16
+        words = list(_default_palette(lores))
+        try:
+            if self._has_tileset():
+                path = self._resolve_rel(self._tileset_path.text().strip())
+                if path.is_file():
+                    words = self._convert_palette_words(path, colors=32, index0="backdrop")
+            else:
+                path = self._object_palette_path()
+                if path is not None:
+                    words = self._convert_palette_words(
+                        path, colors=colors, index0="transparent"
+                    )
+        except Exception:  # noqa: BLE001
+            words = list(_default_palette(lores))
+        while len(words) < colors:
+            words.append(0)
+        return words[:colors]
+
+    def _rebuild_color_choices(self, index: int) -> None:
+        palette = self._active_palette_words()
+        count = 32 if self._lores() else 16
+        if index < 0 or index >= count:
+            index = 0
+        self._color.blockSignals(True)
+        try:
+            self._color.clear()
+            for i in range(count):
+                self._color.addItem(_palette_swatch(palette[i]), f"COLOR {i}", i)
+            self._color.setCurrentIndex(index)
+        finally:
+            self._color.blockSignals(False)
 
     def _resolve_rel(self, rel: str) -> Path:
         path = Path(rel)
@@ -540,28 +712,31 @@ class ScrEditor(QWidget):
 
     def _slice_tiles(self, image: QImage, tile: int) -> None:
         self._tile_pixmaps = []
-        self._palette.clear()
-        if image.width() % tile or image.height() % tile:
-            self._error.setText(
-                f"Tileset size {image.width()}x{image.height()} is not a multiple of {tile}"
-            )
-            return
-        cols = image.width() // tile
-        rows = image.height() // tile
-        for index in range(cols * rows):
-            tx = (index % cols) * tile
-            ty = (index // cols) * tile
-            pix = QPixmap.fromImage(image.copy(QRect(tx, ty, tile, tile))).scaled(
-                32, 32, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.FastTransformation
-            )
-            self._tile_pixmaps.append(pix)
-            item = QListWidgetItem(str(index + 1))
-            item.setIcon(pix)
-            self._palette.addItem(item)
-        if self._palette.count():
-            self._palette.setCurrentRow(0)
-            self._selected_cell = 1
-            self._erase = False
+        self._palette.blockSignals(True)
+        try:
+            self._palette.clear()
+            if image.width() % tile or image.height() % tile:
+                self._error.setText(
+                    f"Tileset size {image.width()}x{image.height()} is not a multiple of {tile}"
+                )
+                self._tile_choice = None
+                self._erase = False
+                return
+            cols = image.width() // tile
+            rows = image.height() // tile
+            for index in range(cols * rows):
+                tx = (index % cols) * tile
+                ty = (index // cols) * tile
+                pix = QPixmap.fromImage(image.copy(QRect(tx, ty, tile, tile))).scaled(
+                    32, 32, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.FastTransformation
+                )
+                self._tile_pixmaps.append(pix)
+                item = QListWidgetItem(str(index + 1))
+                item.setIcon(pix)
+                self._palette.addItem(item)
+        finally:
+            self._palette.blockSignals(False)
+        self._restore_tile_choice()
 
     def _ensure_map(self) -> None:
         tile = self._current_tile()
@@ -587,11 +762,10 @@ class ScrEditor(QWidget):
                 self._error.setText(str(exc))
                 image.fill(QColor(0, 0, 0))
         else:
-            try:
-                color = _parse_rgb4_text(self._color.text())
-            except ValueError:
-                color = 0
-            image.fill(_rgb4_to_qcolor(color))
+            palette = self._active_palette_words()
+            index = self._selected_color_index()
+            rgb = palette[index] if 0 <= index < len(palette) else 0
+            image.fill(_rgb4_to_qcolor(rgb))
         if self._has_tileset() and self._tileset_image is not None and self._map:
             tile = self._current_tile()
             painter = QPainter(image)
@@ -618,10 +792,14 @@ class ScrEditor(QWidget):
             for y in range(0, height, tile):
                 painter.drawLine(0, y, width, y)
             painter.end()
+        self._refresh_anim_clips()
+        self._backdrop = image.copy()
         self._paint_bobs(image)
         self._canvas.set_image(image)
         self._sync_overlays()
         self._refresh_bob_warning()
+        self._refresh_selection_label()
+        self._sync_anim_timer()
 
     def _build_doc(self):
         name = self._name.text().strip()
@@ -642,7 +820,7 @@ class ScrEditor(QWidget):
             f"MODE {mode}",
         ]
         if bg_kind == "color" or tiles:
-            lines.append(f"BACKGROUND COLOR {self._color.text().strip()}")
+            lines.append(f"BACKGROUND COLOR {self._selected_color_index()}")
         else:
             lines.append(f'BACKGROUND IMAGE "{self._image_path.text().strip()}"')
             if self._bg_dither and self._bg_dither != "fs":
@@ -650,7 +828,10 @@ class ScrEditor(QWidget):
         if format3:
             lines.append(f"DOUBLEBUFFER {'yes' if double_buffer else 'no'}")
             for bob in self._bobs:
-                lines.append(self._scr.format_bob_line(self._bob_to_instance(bob)))
+                if bob.kind == "anim":
+                    lines.append(self._scr.format_anim_line(self._anim_to_instance(bob)))
+                else:
+                    lines.append(self._scr.format_bob_line(self._bob_to_instance(bob)))
         if tiles:
             self._ensure_map()
             lines.append(f'TILESET "{self._tileset_path.text().strip()}"')
@@ -685,6 +866,7 @@ class ScrEditor(QWidget):
         if self._loading:
             return
         self._reload_images()
+        self._rebuild_color_choices(self._selected_color_index())
         self._sync_tile_controls()
         self._rebuild_preview()
         self._set_dirty(True)
@@ -696,6 +878,7 @@ class ScrEditor(QWidget):
             self._tileset_path.clear()
             self._map = []
             self._error.setText("Hires screens keep mode and background only; tileset cleared.")
+        self._rebuild_color_choices(self._selected_color_index())
         self._on_changed()
 
     def _on_tile_size_changed(self) -> None:
@@ -750,20 +933,113 @@ class ScrEditor(QWidget):
     def _clear_tileset(self) -> None:
         self._tileset_path.clear()
         self._map = []
+        self._tile_choice = None
+        self._erase = False
         self._on_changed()
 
+    def selection_text(self) -> str:
+        return self._selection.text()
+
+    def clear_selection(self) -> None:
+        """Leave no tile, placed object, or armed prefab selected."""
+        self._selected_bob = None
+        self._tile_choice = None
+        self._erase = False
+        self._clear_palette_selection()
+        if self._screen_edit is not None and self._screen_edit.armed_prefab is not None:
+            self._screen_edit.arm_prefab(None)
+        self._sync_overlays()
+        self._refresh_selection_label()
+
+    def _armed_prefab(self):
+        if self._screen_edit is None:
+            return None
+        return self._screen_edit.armed_prefab
+
+    def _clear_palette_selection(self) -> None:
+        self._palette.blockSignals(True)
+        try:
+            self._palette.clearSelection()
+            self._palette.setCurrentRow(-1)
+        finally:
+            self._palette.blockSignals(False)
+
+    def _restore_tile_choice(self) -> None:
+        choice = self._tile_choice
+        if self._selected_bob or self._armed_prefab() is not None:
+            self._tile_choice = None
+            self._erase = False
+            self._clear_palette_selection()
+            return
+        if choice == "erase" and self._palette.count():
+            self._erase = True
+            self._clear_palette_selection()
+            return
+        if isinstance(choice, int) and 1 <= choice <= self._palette.count():
+            self._erase = False
+            self._selected_cell = choice
+            self._palette.blockSignals(True)
+            try:
+                self._palette.setCurrentRow(choice - 1)
+            finally:
+                self._palette.blockSignals(False)
+            return
+        self._tile_choice = None
+        self._erase = False
+        self._clear_palette_selection()
+
+    def _select_tile(self, cell: int) -> None:
+        self._selected_bob = None
+        self._erase = False
+        self._selected_cell = cell
+        self._tile_choice = cell
+        if self._screen_edit is not None and self._screen_edit.armed_prefab is not None:
+            self._screen_edit.arm_prefab(None)
+        self._sync_overlays()
+        self._refresh_selection_label()
+
     def _select_erase(self) -> None:
+        self._selected_bob = None
         self._erase = True
-        self._palette.clearSelection()
+        self._tile_choice = "erase"
+        self._clear_palette_selection()
+        if self._screen_edit is not None and self._screen_edit.armed_prefab is not None:
+            self._screen_edit.arm_prefab(None)
+        self._sync_overlays()
+        self._refresh_selection_label()
 
     def _on_palette_row(self, row: int) -> None:
         if row < 0:
             return
-        self._erase = False
-        self._selected_cell = row + 1
+        self._select_tile(row + 1)
+
+    def _on_prefab_armed(self, prefab) -> None:
+        if prefab is not None:
+            self._selected_bob = None
+            self._tile_choice = None
+            self._erase = False
+            self._clear_palette_selection()
+            self._sync_overlays()
+        self._refresh_selection_label()
+
+    def _refresh_selection_label(self) -> None:
+        armed = self._armed_prefab()
+        if armed is not None:
+            text = f"Selected: place {armed.display_name}"
+        elif self._selected_bob:
+            bob = self._bob_by_name(self._selected_bob)
+            kind = "animation" if bob is not None and bob.kind == "anim" else "BOB"
+            text = f"Selected: {kind} {self._selected_bob}"
+        elif self._tile_choice == "erase":
+            text = "Selected: erase"
+        elif isinstance(self._tile_choice, int):
+            text = f"Selected: tile {self._tile_choice}"
+        else:
+            text = "Selected: nothing"
+        self._selection.setText(text)
 
     def _paint_at(self, x: int, y: int) -> None:
-        if not self._has_tileset():
+        if not self._has_tileset() or self._tile_choice is None:
             return
         self._ensure_map()
         tile = self._current_tile()
@@ -773,11 +1049,18 @@ class ScrEditor(QWidget):
         super().showEvent(event)
         if self._screen_edit is not None:
             self._screen_edit.set_active_editor(self)
+        self._sync_anim_timer()
 
     def hideEvent(self, event) -> None:  # noqa: N802
+        self._anim_timer.stop()
         if self._screen_edit is not None:
             self._screen_edit.clear_editor(self)
         super().hideEvent(event)
+
+    def advance_anim_preview(self, ticks: int = 1) -> None:
+        """Advance placed clips by `ticks` PAL frames."""
+        for _ in range(max(0, int(ticks))):
+            self._step_anim_preview()
 
     def bob_instances(self) -> list[PlacedBob]:
         return list(self._bobs)
@@ -788,14 +1071,18 @@ class ScrEditor(QWidget):
             name=self._scr.unique_bob_name(prefab.label, names),
             prefab=prefab.label,
             source_path=self._scr_rel_from_project(prefab.source_path),
-            frame=prefab.frame,
+            frame=None if prefab.kind == "anim" else prefab.frame,
             x=x,
             y=y,
+            kind=prefab.kind if prefab.kind in {"bob", "atlas", "anim"} else "bob",
         )
         self._hydrate_bob(placed)
         placed.x, placed.y = self._clamp_bob(placed, x, y)
         self._bobs.append(placed)
         self._selected_bob = placed.name
+        self._tile_choice = None
+        self._erase = False
+        self._clear_palette_selection()
         self._rebuild_preview()
         self._set_dirty(True)
         return placed
@@ -804,9 +1091,14 @@ class ScrEditor(QWidget):
         if not self._selected_bob:
             return
         self._bobs = [bob for bob in self._bobs if bob.name != self._selected_bob]
+        live = {id(bob) for bob in self._bobs}
+        self._anim_clips = {
+            key: state for key, state in self._anim_clips.items() if key in live
+        }
         self._selected_bob = None
         self._rebuild_preview()
         self._set_dirty(True)
+        self._refresh_selection_label()
 
     def open_bob_properties(self, name: Optional[str] = None) -> None:
         target = name or self._selected_bob
@@ -829,7 +1121,7 @@ class ScrEditor(QWidget):
         bob.priority = values["priority"]
         bob.opaque = values["opaque"]
         self._selected_bob = bob.name
-        self._hydrate_bob(bob)
+        self._hydrate_bob(bob, restart_anim=False)
         bob.x, bob.y = self._clamp_bob(bob, values["x"], values["y"])
         self._rebuild_preview()
         self._set_dirty(True)
@@ -837,7 +1129,7 @@ class ScrEditor(QWidget):
     def _on_prefab_dropped(self, prefab, x: int, y: int) -> None:
         resolved = self._resolve_dropped_prefab(prefab)
         if resolved is None:
-            self._error.setText("Dropped BOB prefab is not a linked bob or atlas frame.")
+            self._error.setText("Dropped prefab is not a linked bob, atlas frame, or animation.")
             return
         self.place_prefab(resolved, x, y)
 
@@ -853,16 +1145,27 @@ class ScrEditor(QWidget):
         hit = self._hit_bob(x, y)
         if hit is not None:
             self._selected_bob = hit.name
+            self._tile_choice = None
+            self._erase = False
+            self._clear_palette_selection()
             self._drag_bob = hit.name
             self._drag_offset = QPoint(x - hit.x, y - hit.y)
             self._maze_painting = False
             self._sync_overlays()
+            self._refresh_selection_label()
+            return
+        self._drag_bob = None
+        if self._tile_choice is not None:
+            self._selected_bob = None
+            self._maze_painting = True
+            self._paint_at(x, y)
+            self._sync_overlays()
+            self._refresh_selection_label()
             return
         self._selected_bob = None
-        self._drag_bob = None
-        self._maze_painting = True
-        self._paint_at(x, y)
+        self._maze_painting = False
         self._sync_overlays()
+        self._refresh_selection_label()
 
     def _on_canvas_moved(self, x: int, y: int) -> None:
         if self._drag_bob:
@@ -929,7 +1232,10 @@ class ScrEditor(QWidget):
             overlays.append((rect, bob.name == self._selected_bob, not bob.visible))
         self._canvas.set_overlays(overlays)
 
-    def _hydrate_bob(self, bob: PlacedBob) -> None:
+    def _hydrate_bob(self, bob: PlacedBob, *, restart_anim: bool = True) -> None:
+        if bob.kind == "anim":
+            self._hydrate_anim(bob, restart=restart_anim)
+            return
         image = self._load_bob_image(bob)
         bob.image = image
         if image is not None and not image.isNull():
@@ -953,6 +1259,8 @@ class ScrEditor(QWidget):
     def _load_bob_image(self, bob: PlacedBob) -> Optional[QImage]:
         path = self._resolve_rel(bob.source_path)
         try:
+            if bob.kind == "anim":
+                return self._load_anim_preview(bob)
             if bob.frame:
                 prefab = self._prefab_for_bob(bob)
                 if prefab is not None and prefab.sheet_path:
@@ -971,10 +1279,189 @@ class ScrEditor(QWidget):
             self._error.setText(str(exc))
         return None
 
+    def _hydrate_anim(self, bob: PlacedBob, *, restart: bool) -> None:
+        path = self._resolve_rel(bob.source_path)
+        try:
+            mtime_ns = path.stat().st_mtime_ns
+        except OSError:
+            mtime_ns = -1
+        previous = self._anim_clips.get(id(bob))
+        if (
+            previous is not None
+            and previous.mtime_ns == mtime_ns
+            and previous.raw
+            and not restart
+        ):
+            if previous.opaque != bob.opaque:
+                previous.frames = [
+                    image if bob.opaque else self._mask_transparent(image)
+                    for image in previous.raw
+                ]
+                previous.opaque = bob.opaque
+            self._apply_anim_frame(bob, previous)
+            return
+        if previous is not None and previous.mtime_ns != mtime_ns:
+            restart = True
+        try:
+            doc = self._anim.load_anim(path, require_frames=False)
+        except self._anim.AnimError as exc:
+            self._error.setText(str(exc))
+            bob.image = None
+            self._anim_clips.pop(id(bob), None)
+            return
+        by_label = {
+            item.label: item
+            for item in list_bob_prefabs(self._project_root(), include_anims=False)
+        }
+        raw: list[QImage] = []
+        for frame in doc.frames:
+            prefab = by_label.get(frame.prefab)
+            image = self._load_prefab_image(prefab) if prefab is not None else None
+            raw.append(image if image is not None else QImage())
+        frames = [
+            image if bob.opaque or image.isNull() else self._mask_transparent(image)
+            for image in raw
+        ]
+        delay = max(1, int(doc.delay))
+        keep = previous is not None and not restart and previous.raw
+        index = 0
+        remaining = delay
+        finished = False
+        if keep and previous is not None:
+            index = min(previous.index, max(0, len(frames) - 1))
+            remaining = previous.remaining if previous.remaining > 0 else delay
+            finished = previous.finished and not (doc.anim_type == "loop")
+        state = _AnimPlayback(
+            raw=raw,
+            frames=frames,
+            index=index,
+            remaining=remaining,
+            delay=delay,
+            loop=doc.anim_type == "loop",
+            mtime_ns=mtime_ns,
+            opaque=bob.opaque,
+            finished=finished,
+        )
+        self._anim_clips[id(bob)] = state
+        self._apply_anim_frame(bob, state)
+
+    def _apply_anim_frame(self, bob: PlacedBob, state: _AnimPlayback) -> None:
+        if not state.frames:
+            bob.image = None
+            return
+        index = min(max(0, state.index), len(state.frames) - 1)
+        state.index = index
+        image = state.frames[index]
+        if image is None or image.isNull():
+            bob.image = None
+            return
+        bob.image = image
+        bob.width = max(1, image.width())
+        bob.height = max(1, image.height())
+
+    def _refresh_anim_clips(self) -> set[int]:
+        reloaded: set[int] = set()
+        for bob in self._bobs:
+            if bob.kind != "anim":
+                continue
+            path = self._resolve_rel(bob.source_path)
+            try:
+                mtime_ns = path.stat().st_mtime_ns
+            except OSError:
+                mtime_ns = -1
+            state = self._anim_clips.get(id(bob))
+            if state is None or state.mtime_ns != mtime_ns:
+                self._hydrate_anim(bob, restart=True)
+                reloaded.add(id(bob))
+        return reloaded
+
+    def _step_anim_preview(self) -> None:
+        reloaded = self._refresh_anim_clips()
+        changed = bool(reloaded)
+        for bob in self._bobs:
+            if bob.kind != "anim":
+                continue
+            if id(bob) in reloaded:
+                continue
+            state = self._anim_clips.get(id(bob))
+            if state is None or not state.frames or state.finished:
+                continue
+            state.remaining -= 1
+            if state.remaining > 0:
+                continue
+            nxt = state.index + 1
+            if nxt >= len(state.frames):
+                if state.loop:
+                    nxt = 0
+                else:
+                    state.finished = True
+                    continue
+            state.index = nxt
+            state.remaining = state.delay
+            self._apply_anim_frame(bob, state)
+            changed = True
+        if changed:
+            self._repaint_bobs()
+
+    def _repaint_bobs(self) -> None:
+        if self._backdrop is None:
+            self._rebuild_preview()
+            return
+        image = self._backdrop.copy()
+        self._paint_bobs(image)
+        self._canvas.set_image(image)
+        self._sync_overlays()
+
+    def _sync_anim_timer(self) -> None:
+        active = self.isVisible() and any(
+            bob.kind == "anim"
+            and (state := self._anim_clips.get(id(bob))) is not None
+            and bool(state.frames)
+            for bob in self._bobs
+        )
+        if active:
+            if not self._anim_timer.isActive():
+                self._anim_timer.start()
+        elif self._anim_timer.isActive():
+            self._anim_timer.stop()
+
+    def _load_anim_preview(self, bob: PlacedBob) -> Optional[QImage]:
+        state = self._anim_clips.get(id(bob))
+        if state is None or not state.frames:
+            self._hydrate_anim(bob, restart=True)
+            state = self._anim_clips.get(id(bob))
+        if state is None or not state.frames:
+            return None
+        image = state.frames[0]
+        if image is None or image.isNull():
+            return None
+        return image
+
+    def _load_prefab_image(self, prefab: BobPrefab) -> Optional[QImage]:
+        try:
+            if prefab.kind == "bob":
+                root = self._project_root()
+                path = (root / prefab.source_path) if root is not None else Path(prefab.source_path)
+                return self._load_qimage(path)
+            if prefab.sheet_path:
+                sheet = self._load_qimage(Path(prefab.sheet_path))
+                cropped = sheet.copy(
+                    prefab.sheet_x, prefab.sheet_y, prefab.sheet_w, prefab.sheet_h
+                )
+                if prefab.rotated:
+                    from PySide6.QtGui import QTransform
+
+                    cropped = cropped.transformed(QTransform().rotate(-90))
+                return cropped
+        except Exception as exc:  # noqa: BLE001
+            self._error.setText(str(exc))
+        return None
+
     def _prefab_for_bob(self, bob: PlacedBob) -> Optional[BobPrefab]:
         root = self._project_root()
         for prefab in list_bob_prefabs(root):
-            if prefab.label == bob.prefab:
+            same_kind = (bob.kind == "anim") == (prefab.kind == "anim")
+            if prefab.label == bob.prefab and same_kind:
                 return prefab
         return None
 
@@ -998,6 +1485,18 @@ class ScrEditor(QWidget):
         if root is None:
             return project_rel
         return self._rel_to_scr((root / project_rel).resolve())
+
+    def _anim_to_instance(self, bob: PlacedBob):
+        return self._scr.AnimInstance(
+            name=bob.name,
+            prefab=bob.prefab,
+            source_path=bob.source_path,
+            x=bob.x,
+            y=bob.y,
+            visible=bob.visible,
+            priority=bob.priority,
+            opaque=bob.opaque,
+        )
 
     def _bob_to_instance(self, bob: PlacedBob):
         return self._scr.BobInstance(

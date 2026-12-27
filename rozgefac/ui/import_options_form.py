@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -24,11 +25,25 @@ from PySide6.QtWidgets import (
 from rozgefac.services.asset_registry import parse_options_string, serialize_options
 from rozgefac.services.atlas_xml import list_atlas_sprite_names
 
+# Compiler aliases accepted on #import. The form shows the canonical value.
+_IMAGE_MODE_ALIASES = {
+    "lores": "lores",
+    "320x256x32": "lores",
+    "mode0": "lores",
+    "hires": "hires",
+    "640x256x16": "hires",
+    "mode1": "hires",
+    "ham6": "ham6",
+    "mode2": "ham6",
+}
+_SPRITE_SPLIT_RE = re.compile(r"[,+]")
+
 
 class ImportOptionsForm(QWidget):
     """Rebuilds controls when kind changes; serializes to HAS option tokens."""
 
     kind_changed = Signal(str)
+    atlas_selection_changed = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -43,9 +58,11 @@ class ImportOptionsForm(QWidget):
         self._root.addWidget(self._empty)
         self._empty.hide()
         self._controls: dict[str, Any] = {}
+        self._defaults: dict[str, Any] = {}
         # Atlas sprite picker state (names from XML; None selection = import all).
         self._atlas_xml: Path | None = None
         self._pending_sprite_filter: list[str] | None = None
+        self._atlas_populating = False
         self.set_kind("bob")
 
     @property
@@ -72,27 +89,44 @@ class ImportOptionsForm(QWidget):
         self.kind_changed.emit(kind)
 
     def set_from_options_string(self, options: str) -> None:
-        parsed = parse_options_string(options or "")
+        parsed = self._canonical_options(parse_options_string(options or ""))
+        self._reset_controls()
         self._apply_parsed(parsed)
+
+    def options_error(self) -> str | None:
+        """Return a user-facing reason these options cannot be saved."""
+        if self.atlas_filter_needs_selection():
+            return (
+                "No atlas frames are checked.\n"
+                "Check at least one frame to import."
+            )
+        values = self._collect()
+        if self._kind == "tileset" and values.get("strict_palette") and not values.get(
+            "match_palette"
+        ):
+            return "strict_palette needs match_palette."
+        if self._kind == "tilemap" and values.get("layer") and values.get("layers"):
+            return "Use either layer or layers, not both."
+        return None
 
     def to_options_string(self) -> str:
         return serialize_options(self._kind, self._collect())
 
     def atlas_filter_needs_selection(self) -> bool:
-        """True when atlas frame filter is on but nothing is checked."""
+        """True when the atlas has frames but none are checked for import."""
         if self._kind != "atlas":
             return False
         spec = self._controls.get("sprites")
         if not spec or spec[0] != "atlas_sprites":
             return False
-        filter_en, lst = spec[1], spec[2]
-        if not filter_en.isChecked():
+        lst = spec[1]
+        if lst.count() <= 0:
             return False
         for i in range(lst.count()):
             item = lst.item(i)
             if item is not None and item.checkState() == Qt.CheckState.Checked:
                 return False
-        return lst.count() > 0
+        return True
 
     def setEnabled(self, enabled: bool) -> None:  # noqa: N802
         super().setEnabled(enabled)
@@ -109,6 +143,8 @@ class ImportOptionsForm(QWidget):
         while self._form.rowCount():
             self._form.removeRow(0)
         self._controls.clear()
+        self._defaults.clear()
+        self._pending_sprite_filter = None
         self._empty.hide()
         self._form_host.show()
 
@@ -142,9 +178,11 @@ class ImportOptionsForm(QWidget):
             lay.addWidget(spin, 1)
             self._form.addRow(label, row)
             self._controls[key] = ("opt_spin", en, spin)
+            self._defaults[key] = (False, value)
         else:
             self._form.addRow(label, spin)
             self._controls[key] = ("spin", spin)
+            self._defaults[key] = value
 
     def _add_combo(self, key: str, label: str, items: list[str], current: str) -> None:
         combo = QComboBox()
@@ -154,12 +192,14 @@ class ImportOptionsForm(QWidget):
         combo.setCurrentIndex(max(0, idx))
         self._form.addRow(label, combo)
         self._controls[key] = ("combo", combo)
+        self._defaults[key] = current
 
     def _add_check(self, key: str, label: str, checked: bool = False) -> None:
         cb = QCheckBox(label)
         cb.setChecked(checked)
         self._form.addRow("", cb)
         self._controls[key] = ("check", cb)
+        self._defaults[key] = checked
 
     def _add_line(self, key: str, label: str, text: str = "", optional: bool = True) -> None:
         edit = QLineEdit(text)
@@ -175,9 +215,11 @@ class ImportOptionsForm(QWidget):
             lay.addWidget(edit, 1)
             self._form.addRow(label, row)
             self._controls[key] = ("opt_line", en, edit)
+            self._defaults[key] = (bool(text), text)
         else:
             self._form.addRow(label, edit)
             self._controls[key] = ("line", edit)
+            self._defaults[key] = text
 
     def _build_bob(self) -> None:
         self._add_spin("planes", "planes", minimum=1, maximum=5, value=5)
@@ -230,24 +272,24 @@ class ImportOptionsForm(QWidget):
         self._add_spin("planes", "planes", minimum=1, maximum=5, value=5)
         self._add_combo("dither", "dither", ["none", "fs"], "none")
         self._add_check("add_word", "add_word")
-        self._add_check("shared_palette", "shared_palette")
+        self._add_check("shared_palette", "shared_palette", checked=True)
         self._add_check("dedupe", "dedupe")
         self._add_check("restore_original_size", "restore_original_size")
         self._add_line("atlas_png", "atlas_png", optional=True)
         self._add_atlas_sprite_picker()
 
     def _add_atlas_sprite_picker(self) -> None:
-        """Checklist of TexturePacker frame names (optional sprites= filter)."""
+        """Checklist of TexturePacker frame names written as sprites= when a subset is imported."""
         wrap = QWidget()
         lay = QVBoxLayout(wrap)
         lay.setContentsMargins(0, 0, 0, 0)
 
-        filter_en = QCheckBox("Import only selected frames")
-        filter_en.setToolTip(
-            "Off = import every sprite in the XML. On = only checked names "
-            "(written as sprites=… on the #import)."
+        hint = QLabel(
+            "Checked frames are imported as BOBs. Uncheck a frame to leave it "
+            "out of the #import and the BOBs list."
         )
-        lay.addWidget(filter_en)
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
 
         status = QLabel("Select an atlas .xml to list frames.")
         status.setWordWrap(True)
@@ -256,6 +298,7 @@ class ImportOptionsForm(QWidget):
         lst = QListWidget()
         lst.setMinimumHeight(140)
         lst.setEnabled(False)
+        lst.itemChanged.connect(self._on_atlas_item_changed)
         lay.addWidget(lst)
 
         btn_row = QHBoxLayout()
@@ -268,34 +311,38 @@ class ImportOptionsForm(QWidget):
         btn_row.addStretch(1)
         lay.addLayout(btn_row)
 
-        def _sync_enabled(on: bool) -> None:
-            lst.setEnabled(on and lst.count() > 0)
-            btn_all.setEnabled(on and lst.count() > 0)
-            btn_none.setEnabled(on and lst.count() > 0)
-
-        filter_en.toggled.connect(_sync_enabled)
-
         def _set_all(checked: bool) -> None:
-            for i in range(lst.count()):
-                item = lst.item(i)
-                if item is not None:
-                    item.setCheckState(
-                        Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
-                    )
+            lst.blockSignals(True)
+            try:
+                for i in range(lst.count()):
+                    item = lst.item(i)
+                    if item is not None:
+                        item.setCheckState(
+                            Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+                        )
+            finally:
+                lst.blockSignals(False)
+            self.atlas_selection_changed.emit()
 
         btn_all.clicked.connect(lambda: _set_all(True))
         btn_none.clicked.connect(lambda: _set_all(False))
 
         self._form.addRow("Frames", wrap)
-        self._controls["sprites"] = ("atlas_sprites", filter_en, lst, status, btn_all, btn_none)
+        self._controls["sprites"] = ("atlas_sprites", lst, status, btn_all, btn_none)
         # Re-apply XML list if we already know the path (kind rebuild).
         if self._atlas_xml is not None:
             self._populate_atlas_sprites(self._atlas_xml)
+
+    def _on_atlas_item_changed(self, _item: QListWidgetItem) -> None:
+        if self._atlas_populating:
+            return
+        self.atlas_selection_changed.emit()
 
     def set_atlas_xml(self, path: Path | str | None) -> None:
         """Load sprite names from a TexturePacker XML (atlas kind only)."""
         if path is None or str(path).strip() == "":
             self._atlas_xml = None
+            self._pending_sprite_filter = None
             self._populate_atlas_sprites(None)
             return
         p = Path(path).expanduser()
@@ -306,57 +353,58 @@ class ImportOptionsForm(QWidget):
         spec = self._controls.get("sprites")
         if not spec or spec[0] != "atlas_sprites":
             return
-        _kind, filter_en, lst, status, btn_all, btn_none = spec
-        lst.clear()
-        if path is None or not path.is_file():
-            status.setText("Select an atlas .xml to list frames.")
-            filter_en.setEnabled(False)
-            filter_en.setChecked(False)
-            lst.setEnabled(False)
-            btn_all.setEnabled(False)
-            btn_none.setEnabled(False)
-            return
+        _kind, lst, status, btn_all, btn_none = spec
+        self._atlas_populating = True
+        lst.blockSignals(True)
+        try:
+            lst.clear()
+            if path is None or not path.is_file():
+                status.setText("Select an atlas .xml to list frames.")
+                lst.setEnabled(False)
+                btn_all.setEnabled(False)
+                btn_none.setEnabled(False)
+                return
 
-        names = list_atlas_sprite_names(path)
-        filter_en.setEnabled(True)
-        if not names:
-            status.setText(f"No sprites found in {path.name}.")
-            lst.setEnabled(False)
-            btn_all.setEnabled(False)
-            btn_none.setEnabled(False)
-            return
+            names = list_atlas_sprite_names(path)
+            if not names:
+                status.setText(f"No sprites found in {path.name}.")
+                lst.setEnabled(False)
+                btn_all.setEnabled(False)
+                btn_none.setEnabled(False)
+                return
 
-        status.setText(f"{len(names)} frame(s) in {path.name}")
-        pending = self._pending_sprite_filter
-        want: set[str] | None = None
-        if pending is not None:
-            want = set(pending)
-            filter_en.setChecked(True)
-        for name in names:
-            item = QListWidgetItem(name)
-            item.setFlags(
-                item.flags()
-                | Qt.ItemFlag.ItemIsUserCheckable
-                | Qt.ItemFlag.ItemIsEnabled
-                | Qt.ItemFlag.ItemIsSelectable
-            )
-            if want is None:
-                item.setCheckState(Qt.CheckState.Checked)
-            else:
-                # Match full XML name or stem (importer accepts either).
-                stem = Path(name).stem
-                checked = name in want or stem in want
-                item.setCheckState(
-                    Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+            status.setText(f"{len(names)} frame(s) in {path.name}")
+            pending = self._pending_sprite_filter
+            want: set[str] | None = None
+            if pending is not None:
+                want = set(pending)
+            for name in names:
+                item = QListWidgetItem(name)
+                item.setFlags(
+                    item.flags()
+                    | Qt.ItemFlag.ItemIsUserCheckable
+                    | Qt.ItemFlag.ItemIsEnabled
+                    | Qt.ItemFlag.ItemIsSelectable
                 )
-            lst.addItem(item)
+                if want is None:
+                    item.setCheckState(Qt.CheckState.Checked)
+                else:
+                    # Match full XML name or stem (importer accepts either).
+                    stem = Path(name).stem
+                    checked = name in want or stem in want
+                    item.setCheckState(
+                        Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+                    )
+                lst.addItem(item)
 
-        on = filter_en.isChecked()
-        lst.setEnabled(on)
-        btn_all.setEnabled(on)
-        btn_none.setEnabled(on)
-        # Clear pending after apply so later XML reloads don't re-force selection.
-        self._pending_sprite_filter = None
+            lst.setEnabled(True)
+            btn_all.setEnabled(True)
+            btn_none.setEnabled(True)
+            # Clear pending after apply so later XML reloads don't re-force selection.
+            self._pending_sprite_filter = None
+        finally:
+            lst.blockSignals(False)
+            self._atlas_populating = False
 
     def _collect(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
@@ -377,15 +425,15 @@ class ImportOptionsForm(QWidget):
                 if spec[1].isChecked() and spec[2].text().strip():
                     out[key] = spec[2].text().strip()
             elif kind == "atlas_sprites":
-                filter_en, lst = spec[1], spec[2]
-                if filter_en.isChecked():
-                    selected = []
-                    for i in range(lst.count()):
-                        item = lst.item(i)
-                        if item is not None and item.checkState() == Qt.CheckState.Checked:
-                            selected.append(item.text())
-                    if selected:
-                        out["sprites"] = ",".join(selected)
+                lst = spec[1]
+                selected = []
+                for i in range(lst.count()):
+                    item = lst.item(i)
+                    if item is not None and item.checkState() == Qt.CheckState.Checked:
+                        selected.append(item.text())
+                # All frames checked → import the whole atlas (omit sprites=).
+                if selected and len(selected) < lst.count():
+                    out["sprites"] = ",".join(selected)
         # palette size_mode → only colors or planes
         if self._kind == "palette":
             mode = out.pop("size_mode", "colors")
@@ -401,6 +449,73 @@ class ImportOptionsForm(QWidget):
                 out["tile_h"] = int(out["tile_h"])
         return out
 
+    def _canonical_options(self, parsed: dict[str, Any]) -> dict[str, Any]:
+        """Map compiler aliases onto the controls the form actually shows."""
+        out = dict(parsed)
+        if self._kind == "tileset":
+            if "tile_w" not in out and "tile_width" in out:
+                out["tile_w"] = out["tile_width"]
+            if "tile_h" not in out and "tile_height" in out:
+                out["tile_h"] = out["tile_height"]
+        if self._kind == "image" and "mode" in out:
+            mode = str(out["mode"]).strip().lower()
+            out["mode"] = _IMAGE_MODE_ALIASES.get(mode, mode)
+        if "dither" in out and not isinstance(out["dither"], bool):
+            out["dither"] = str(out["dither"]).strip().lower()
+        if self._kind == "tilemap" and "index_size" in out:
+            size = str(out["index_size"]).strip().lower()
+            if size in {"b", "byte"}:
+                out["index_size"] = "b"
+            elif size in {"w", "word"}:
+                out["index_size"] = "w"
+        if self._kind == "atlas" and "sprites" in out:
+            raw = out["sprites"]
+            if isinstance(raw, (list, tuple)):
+                names = [str(item).strip() for item in raw if str(item).strip()]
+            else:
+                names = [
+                    part.strip()
+                    for part in _SPRITE_SPLIT_RE.split(str(raw))
+                    if part.strip()
+                ]
+            out["sprites"] = names
+        return out
+
+    def _reset_controls(self) -> None:
+        """Restore widget defaults so omitted keys do not keep the previous asset."""
+        for key, spec in self._controls.items():
+            kind = spec[0]
+            default = self._defaults.get(key)
+            if kind == "spin" and default is not None:
+                spec[1].setValue(int(default))
+            elif kind == "opt_spin":
+                checked, value = default if default is not None else (False, spec[2].value())
+                spec[1].setChecked(bool(checked))
+                spec[2].setEnabled(bool(checked))
+                spec[2].setValue(int(value))
+            elif kind == "combo" and default is not None:
+                idx = spec[1].findData(default)
+                spec[1].setCurrentIndex(max(0, idx))
+            elif kind == "check":
+                spec[1].setChecked(bool(default))
+            elif kind == "line":
+                spec[1].setText("" if default is None else str(default))
+            elif kind == "opt_line":
+                checked, text = default if default is not None else (False, "")
+                spec[1].setChecked(bool(checked))
+                spec[2].setEnabled(bool(checked))
+                spec[2].setText("" if text is None else str(text))
+            elif kind == "atlas_sprites":
+                lst = spec[1]
+                lst.blockSignals(True)
+                try:
+                    for i in range(lst.count()):
+                        item = lst.item(i)
+                        if item is not None:
+                            item.setCheckState(Qt.CheckState.Checked)
+                finally:
+                    lst.blockSignals(False)
+
     def _apply_parsed(self, parsed: dict[str, Any]) -> None:
         if self._kind == "palette":
             if "planes" in parsed and "colors" not in parsed:
@@ -412,14 +527,22 @@ class ImportOptionsForm(QWidget):
                 if combo and combo[0] == "combo":
                     combo[1].setCurrentIndex(combo[1].findData("colors"))
 
-        if "sprites" in parsed and self._kind == "atlas":
-            raw = parsed.get("sprites")
-            if isinstance(raw, str) and raw.strip():
-                self._pending_sprite_filter = [
-                    s.strip() for s in raw.split(",") if s.strip()
-                ]
-            elif isinstance(raw, (list, tuple)):
-                self._pending_sprite_filter = [str(s).strip() for s in raw if str(s).strip()]
+        if self._kind == "atlas":
+            if "sprites" in parsed:
+                raw = parsed.get("sprites")
+                if isinstance(raw, (list, tuple)):
+                    self._pending_sprite_filter = [
+                        str(s).strip() for s in raw if str(s).strip()
+                    ]
+                elif isinstance(raw, str) and raw.strip():
+                    self._pending_sprite_filter = [
+                        s.strip() for s in _SPRITE_SPLIT_RE.split(raw) if s.strip()
+                    ]
+                else:
+                    self._pending_sprite_filter = None
+            else:
+                # Omitted sprites= imports every frame.
+                self._pending_sprite_filter = None
 
         for key, value in parsed.items():
             if key not in self._controls:
@@ -454,6 +577,12 @@ class ImportOptionsForm(QWidget):
             elif kind == "atlas_sprites":
                 # Handled via _pending_sprite_filter + populate.
                 pass
+
+        # Omitted shared_palette means the HAS atlas default: on.
+        if self._kind == "atlas" and "shared_palette" not in parsed:
+            spec = self._controls.get("shared_palette")
+            if spec and spec[0] == "check":
+                spec[1].setChecked(True)
 
         # Re-apply checklist if XML already loaded.
         if self._kind == "atlas" and self._pending_sprite_filter is not None:

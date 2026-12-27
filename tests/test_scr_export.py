@@ -54,7 +54,7 @@ def _maze_body(tile: int = 16, rows: list[str] | None = None) -> str:
         "SCREEN maze\n"
         "FORMAT 2\n"
         "MODE 320x256x32\n"
-        "BACKGROUND COLOR $012\n"
+        "BACKGROUND COLOR 0\n"
         'TILESET "tiles.png"\n'
         f"TILE {tile}\n"
         "MAP\n"
@@ -68,7 +68,7 @@ def test_parse_color_lores_example():
     assert doc.name == "color_lores"
     assert doc.mode == "320x256x32"
     assert doc.background_kind == "color"
-    assert doc.color == 0x024
+    assert doc.color == 4
     assert doc.gfx_mode == 0
     assert doc.format_version == 1
     assert not doc.has_tiles
@@ -100,7 +100,28 @@ def test_parse_maze_lores_example():
 def test_rejects_unsupported_mode():
     with pytest.raises(ScrError, match="MODE must be"):
         parse_scr_text(
-            "SCREEN bad\nFORMAT 1\nMODE 320x256xham6\nBACKGROUND COLOR $000\n"
+            "SCREEN bad\nFORMAT 1\nMODE 320x256xham6\nBACKGROUND COLOR 0\n"
+        )
+
+
+def test_rejects_rgb_color_value():
+    with pytest.raises(ScrError, match="register index"):
+        parse_scr_text(
+            "SCREEN bad\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR $024\n"
+        )
+
+
+def test_rejects_lores_color_index_out_of_range():
+    with pytest.raises(ScrError, match="register index 0..31"):
+        parse_scr_text(
+            "SCREEN bad\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR 32\n"
+        )
+
+
+def test_rejects_hires_color_index_out_of_range():
+    with pytest.raises(ScrError, match="register index 0..15"):
+        parse_scr_text(
+            "SCREEN bad\nFORMAT 1\nMODE 640x256x16\nBACKGROUND COLOR 16\n"
         )
 
 
@@ -112,21 +133,21 @@ def test_rejects_missing_background():
 def test_rejects_unknown_key():
     with pytest.raises(ScrError, match="unknown key"):
         parse_scr_text(
-            "SCREEN bad\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR $000\nTILES 16\n"
+            "SCREEN bad\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR 0\nTILES 16\n"
         )
 
 
 def test_rejects_dither_on_color_background():
     with pytest.raises(ScrError, match="DITHER applies only"):
         parse_scr_text(
-            "SCREEN bad\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR $000\nDITHER none\n"
+            "SCREEN bad\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR 0\nDITHER none\n"
         )
 
 
 def test_format1_rejects_tileset_keys():
     with pytest.raises(ScrError, match="FORMAT 1 does not allow"):
         parse_scr_text(
-            "SCREEN bad\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR $000\n"
+            "SCREEN bad\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR 0\n"
             'TILESET "tiles.png"\nTILE 16\nMAP\n0\n'
         )
 
@@ -135,7 +156,7 @@ def test_format2_rejects_hires_tiles(tmp_path):
     _write_tileset(tmp_path / "tiles.png")
     with pytest.raises(ScrError, match="FORMAT 2 tiles require MODE"):
         parse_scr_text(
-            "SCREEN bad\nFORMAT 2\nMODE 640x256x16\nBACKGROUND COLOR $000\n"
+            "SCREEN bad\nFORMAT 2\nMODE 640x256x16\nBACKGROUND COLOR 0\n"
             'TILESET "tiles.png"\nTILE 16\nMAP\n0\n',
             tmp_path / "bad.scr",
         )
@@ -146,7 +167,7 @@ def test_format2_rejects_picture_background(tmp_path):
     Image.new("RGB", (320, 256), (16, 32, 48)).save(tmp_path / "bg.png")
     with pytest.raises(ScrError, match="FORMAT 2 tiles require BACKGROUND COLOR"):
         parse_scr_text(
-            _maze_body().replace('BACKGROUND COLOR $012', 'BACKGROUND IMAGE "bg.png"'),
+            _maze_body().replace('BACKGROUND COLOR 0', 'BACKGROUND IMAGE "bg.png"'),
             tmp_path / "bad.scr",
         )
 
@@ -177,7 +198,7 @@ def test_color_export_has_show_proc_and_no_loop(tmp_path):
     doc = load_scr(SCREENS / "color_lores.scr")
     text = export_has(doc, tmp_path / "color_lores.has")
     assert "public scr_color_lores_show;" in text
-    assert "ScrShowColor($024);" in text
+    assert "ScrShowColor(4);" in text
     assert "#import image" not in text
     assert "jsr TakeSystem" not in text
     assert "call TakeSystem" not in text
@@ -274,7 +295,7 @@ def _bob_body() -> str:
         "SCREEN mine_room\n"
         "FORMAT 3\n"
         "MODE 320x256x32\n"
-        "BACKGROUND COLOR $012\n"
+        "BACKGROUND COLOR 0\n"
         "DOUBLEBUFFER yes\n"
         'BOB player PREFAB player FROM "player.png" X 40 Y 80 '
         "VISIBLE yes PRIORITY 10 OPAQUE no\n"
@@ -286,7 +307,7 @@ def _bob_body() -> str:
 def test_format1_rejects_bob_and_doublebuffer():
     with pytest.raises(ScrError, match="FORMAT 1 does not allow"):
         parse_scr_text(
-            "SCREEN bad\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR $000\n"
+            "SCREEN bad\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR 0\n"
             "DOUBLEBUFFER no\n"
         )
 
@@ -295,8 +316,8 @@ def test_format2_rejects_bob(tmp_path):
     _write_tileset(tmp_path / "tiles.png")
     _write_bob_png(tmp_path / "player.png")
     body = _maze_body().replace(
-        "BACKGROUND COLOR $012\n",
-        'BACKGROUND COLOR $012\nBOB player PREFAB player FROM "player.png" X 8 Y 8\n',
+        "BACKGROUND COLOR 0\n",
+        'BACKGROUND COLOR 0\nBOB player PREFAB player FROM "player.png" X 8 Y 8\n',
     )
     with pytest.raises(ScrError, match="FORMAT 2 does not allow"):
         parse_scr_text(body, tmp_path / "bad.scr")
@@ -322,7 +343,7 @@ def test_format3_defaults_and_single_buffer(tmp_path):
     _write_bob_png(tmp_path / "player.png")
     path = _write_scr(
         tmp_path / "room.scr",
-        "SCREEN room\nFORMAT 3\nMODE 320x256x32\nBACKGROUND COLOR $000\n"
+        "SCREEN room\nFORMAT 3\nMODE 320x256x32\nBACKGROUND COLOR 0\n"
         "DOUBLEBUFFER no\n"
         'BOB hero PREFAB hero FROM "player.png" X 8 Y 8\n',
     )
@@ -355,7 +376,7 @@ def test_format3_bob_export_creates_and_pastes(tmp_path):
 def test_format3_priority_pastes_highest_last(tmp_path):
     _write_bob_png(tmp_path / "player.png")
     body = (
-        "SCREEN room\nFORMAT 3\nMODE 320x256x32\nBACKGROUND COLOR $000\n"
+        "SCREEN room\nFORMAT 3\nMODE 320x256x32\nBACKGROUND COLOR 0\n"
         "DOUBLEBUFFER no\n"
         'BOB low PREFAB player FROM "player.png" X 10 Y 10 PRIORITY 1\n'
         'BOB high PREFAB player FROM "player.png" X 12 Y 12 PRIORITY 9\n'
@@ -365,7 +386,7 @@ def test_format3_priority_pastes_highest_last(tmp_path):
     low = text.index("call PasteBob(scr_room_bob_low, 10, 10, 1);")
     high = text.index("call PasteBob(scr_room_bob_high, 12, 12, 1);")
     assert low < high
-    assert "ScrShowColorOnce($000)" in text
+    assert "ScrShowColorOnce(0)" in text
     assert "call SwapScreen();" not in text
 
 
@@ -373,7 +394,7 @@ def test_dispatch_destroy_calls_release(tmp_path):
     assets = tmp_path / "assets"
     assets.mkdir()
     (assets / "title.scr").write_text(
-        "SCREEN title\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR $000\n",
+        "SCREEN title\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR 0\n",
         encoding="utf-8",
     )
     write_dispatch(tmp_path, tmp_path / "build" / "screens" / "screen_dispatch.has")
@@ -395,7 +416,7 @@ def test_format3_atlas_export_uses_shared_palette(tmp_path):
     )
     path = _write_scr(
         assets / "room.scr",
-        "SCREEN room\nFORMAT 3\nMODE 320x256x32\nBACKGROUND COLOR $000\n"
+        "SCREEN room\nFORMAT 3\nMODE 320x256x32\nBACKGROUND COLOR 0\n"
         'BOB walk0 PREFAB walk_frame_0 FROM "walk.xml" FRAME frame_0.png X 10 Y 10\n',
     )
     text = export_has(load_scr(path), tmp_path / "build" / "screens" / "room.has")
@@ -438,7 +459,7 @@ def test_format3_atlas_export_compiles_on_both_cpus(tmp_path, cpu):
     )
     path = _write_scr(
         assets / "room.scr",
-        "SCREEN room\nFORMAT 3\nMODE 320x256x32\nBACKGROUND COLOR $000\n"
+        "SCREEN room\nFORMAT 3\nMODE 320x256x32\nBACKGROUND COLOR 0\n"
         'BOB walk0 PREFAB walk_frame_0 FROM "walk.xml" FRAME frame_0.png X 10 Y 10\n',
     )
     write_has(load_scr(path), tmp_path / "room.has")
@@ -457,7 +478,7 @@ def test_codebehind_written_once_and_survives_export(tmp_path):
     scr = tmp_path / "assets" / "mine_room.scr"
     scr.parent.mkdir()
     scr.write_text(
-        "SCREEN mine_room\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR $024\n",
+        "SCREEN mine_room\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR 4\n",
         encoding="utf-8",
     )
     companion = ensure_codebehind(scr)
@@ -489,11 +510,11 @@ def test_dispatch_ids_and_empty_project(tmp_path):
     assets = tmp_path / "assets"
     assets.mkdir()
     (assets / "title.scr").write_text(
-        "SCREEN title\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR $000\n",
+        "SCREEN title\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR 0\n",
         encoding="utf-8",
     )
     (assets / "mine_room.scr").write_text(
-        "SCREEN mine_room\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR $024\n",
+        "SCREEN mine_room\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR 4\n",
         encoding="utf-8",
     )
     write_dispatch(tmp_path, tmp_path / "build" / "screens" / "screen_dispatch.has")
@@ -507,7 +528,7 @@ def test_dispatch_ids_and_empty_project(tmp_path):
     assert "return scr_title_action();" in dispatch
 
     (assets / "new_screen.scr").write_text(
-        "SCREEN lv1\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR $003\n",
+        "SCREEN lv1\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR 3\n",
         encoding="utf-8",
     )
     write_dispatch(tmp_path, tmp_path / "build" / "screens" / "screen_dispatch.has")
@@ -524,7 +545,7 @@ def _write_tiny_screen_project(root: Path) -> None:
     (root / "build" / "screens").mkdir(parents=True)
     (root / "rozgefac_assets.has").write_text("// empty\n", encoding="utf-8")
     (root / "assets" / "color_lores.scr").write_text(
-        "SCREEN color_lores\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR $024\n",
+        "SCREEN color_lores\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR 4\n",
         encoding="utf-8",
     )
     ensure_codebehind(root / "assets" / "color_lores.scr")
@@ -640,3 +661,152 @@ def test_bob_manager_and_name_api_compile_on_both_cpus(tmp_path, cpu):
     (tmp_path / "rozgefac_assets.has").write_text("// empty\n", encoding="utf-8")
     write_bob_catalog(tmp_path, tmp_path / "bob_catalog.has")
     _compile_has(tmp_path / "bob_catalog.has", tmp_path, cpu)
+
+
+def _write_walk_clip(root: Path) -> Path:
+    assets = root / "assets"
+    assets.mkdir(exist_ok=True)
+    _write_bob_png(assets / "hero.png")
+    Image.new("RGBA", (16, 16), (40, 40, 220, 255)).save(assets / "hero2.png")
+    clip = assets / "walk.anim"
+    clip.write_text(
+        "ANIM walk\n"
+        "DELAY 4\n"
+        "TYPE loop\n"
+        'FRAME PREFAB hero FROM "hero.png"\n'
+        'FRAME PREFAB hero2 FROM "hero2.png"\n',
+        encoding="utf-8",
+    )
+    return clip
+
+
+def _anim_body() -> str:
+    return (
+        "SCREEN room\n"
+        "FORMAT 3\n"
+        "MODE 320x256x32\n"
+        "BACKGROUND COLOR 0\n"
+        "DOUBLEBUFFER yes\n"
+        'ANIM walker PREFAB walk FROM "walk.anim" X 40 Y 80 '
+        "VISIBLE yes PRIORITY 10 OPAQUE no\n"
+    )
+
+
+def test_format1_rejects_anim():
+    with pytest.raises(ScrError, match="FORMAT 1 does not allow"):
+        parse_scr_text(
+            "SCREEN bad\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR 0\n"
+            'ANIM walker PREFAB walk FROM "walk.anim" X 8 Y 8\n'
+        )
+
+
+def test_format2_rejects_anim(tmp_path):
+    _write_tileset(tmp_path / "tiles.png")
+    body = _maze_body().replace(
+        "BACKGROUND COLOR 0\n",
+        'BACKGROUND COLOR 0\nANIM walker PREFAB walk FROM "walk.anim" X 8 Y 8\n',
+    )
+    with pytest.raises(ScrError, match="FORMAT 2 does not allow"):
+        parse_scr_text(body, tmp_path / "bad.scr")
+
+
+def test_format3_anim_parse_and_roundtrip(tmp_path):
+    _write_walk_clip(tmp_path)
+    path = _write_scr(tmp_path / "assets" / "room.scr", _anim_body())
+    doc = load_scr(path)
+    assert doc.format_version == 3
+    assert doc.has_anims
+    assert not doc.has_bobs
+    assert doc.anim_instances[0].name == "walker"
+    assert doc.anim_instances[0].prefab == "walk"
+    assert doc.anim_instances[0].clip is not None
+    assert doc.anim_instances[0].clip.delay == 4
+    again = parse_scr_text(dump_scr(doc), path)
+    assert again.anim_instances[0].x == 40
+    assert "ANIM walker" in dump_scr(doc)
+
+
+def test_format3_rejects_duplicate_bob_and_anim_names(tmp_path):
+    _write_walk_clip(tmp_path)
+    _write_bob_png(tmp_path / "assets" / "player.png")
+    body = (
+        _anim_body()
+        + 'BOB walker PREFAB player FROM "player.png" X 8 Y 8\n'
+    )
+    with pytest.raises(ScrError, match="duplicate"):
+        parse_scr_text(body, tmp_path / "assets" / "room.scr")
+
+
+def test_format3_anim_prefab_must_match_clip(tmp_path):
+    _write_walk_clip(tmp_path)
+    body = _anim_body().replace("PREFAB walk", "PREFAB other")
+    with pytest.raises(ScrError, match="does not match clip name"):
+        parse_scr_text(body, tmp_path / "assets" / "room.scr")
+
+
+def test_format3_anim_export_creates_plays_and_ticks(tmp_path):
+    _write_walk_clip(tmp_path)
+    path = _write_scr(tmp_path / "assets" / "room.scr", _anim_body())
+    text = export_has(load_scr(path), tmp_path / "build" / "screens" / "room.has")
+    assert "extern var hero: int;" in text
+    assert "extern var hero2: int;" in text
+    assert "CreateBobAnimation(&hero, 4, 0)" in text
+    assert "AddBobAnimationFrame(scr_room_anim_walker, &hero2, 4)" in text
+    assert "call PlayBobAnimation(scr_room_anim_walker, 1);" in text
+    assert 'BobRegisterAnim("walker", scr_room_anim_walker, 40, 80, 1, 10, 0)' in text
+    assert "public scr_room_animate;" in text
+    assert "proc scr_room_animate()" in text
+    assert "call SwapScreen();" in text
+    assert "if (ScrCaptureBackdrop() < 0)" in text
+    assert "call BobRememberVisible();" in text
+    assert "if (BobEraseVisible(ScrBackdrop()) < 0)" in text
+    assert "call BobAdvanceAnims();" in text
+    assert "call BobPasteVisible();" in text
+    animate = text.split("proc scr_room_animate()", 1)[1]
+    assert "ScrShowColorOnce" not in animate
+    assert "ScrShowTilesOnce" not in animate
+    assert "call BobMgrReset();" in text
+    assert "while" not in text
+
+
+def test_dispatch_anim_ticks_only_on_stay(tmp_path):
+    _write_walk_clip(tmp_path)
+    _write_scr(tmp_path / "assets" / "room.scr", _anim_body())
+    (tmp_path / "assets" / "title.scr").write_text(
+        "SCREEN title\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR 0\n",
+        encoding="utf-8",
+    )
+    write_dispatch(tmp_path, tmp_path / "build" / "screens" / "screen_dispatch.has")
+    dispatch = (tmp_path / "build" / "screens" / "screen_dispatch.has").read_text(
+        encoding="utf-8"
+    )
+    assert "extern func scr_room_animate() -> int;" in dispatch
+    assert "result = scr_room_action();" in dispatch
+    assert "return scr_room_animate();" in dispatch
+    assert "return scr_title_action();" in dispatch
+    assert "scr_title_animate" not in dispatch
+    stay = dispatch.index("if (result != 0)")
+    animate = dispatch.index("return scr_room_animate();")
+    assert stay < animate
+
+
+@pytest.mark.parametrize("cpu", ["68000", "68020"])
+def test_format3_anim_export_compiles_on_both_cpus(tmp_path, cpu):
+    _write_walk_clip(tmp_path)
+    (tmp_path / "rozgefac_assets.has").write_text(
+        '#import bob "assets/hero.png" as hero planes=5;\n'
+        '#import bob "assets/hero2.png" as hero2 planes=5;\n',
+        encoding="utf-8",
+    )
+    path = _write_scr(tmp_path / "assets" / "room.scr", _anim_body())
+    write_has(load_scr(path), tmp_path / "build" / "screens" / "room.has")
+    write_dispatch(tmp_path, tmp_path / "build" / "screens" / "screen_dispatch.has")
+    write_bob_catalog(tmp_path, tmp_path / "build" / "screens" / "bob_catalog.has")
+    for src in (
+        RUNTIME,
+        BOB_MANAGER,
+        tmp_path / "build" / "screens" / "bob_catalog.has",
+        tmp_path / "build" / "screens" / "room.has",
+        tmp_path / "build" / "screens" / "screen_dispatch.has",
+    ):
+        _compile_has(src, tmp_path, cpu)

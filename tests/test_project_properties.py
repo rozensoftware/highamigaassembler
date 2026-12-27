@@ -61,6 +61,8 @@ def test_apply_project_libraries_writes_rozproj_and_mk(tmp_path: Path):
     assert "$(BUILD_DIR)/bob.o" in mk
     assert "$(BUILD_DIR)/heap.o" in mk
     assert "$(BUILD_DIR)/graphics.o" in mk
+    assert "-I$(BUILD_DIR)" in mk
+    assert "-I$(BUILD_DIR)/gen" in mk
 
 
 def test_project_properties_dialog_sets_and_unsets_libs(qapp, tmp_path: Path):

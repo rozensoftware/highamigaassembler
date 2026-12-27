@@ -34,6 +34,7 @@ from rozgefac.services.asset_registry import (
     unique_label,
 )
 from rozgefac.ui.import_options_form import ImportOptionsForm
+from rozgefac.ui.new_anim_dialog import AnimConfigForm
 from rozgefac.ui.new_screen_dialog import ScreenConfigForm
 
 
@@ -77,6 +78,7 @@ class AddAssetDialog(QDialog):
         for k in IMPORT_KINDS:
             self._kind.addItem(k, k)
         self._kind.addItem("Screen", "screen")
+        self._kind.addItem("Animation", "animation")
         form.addRow("Kind", self._kind)
 
         self._label = QLineEdit()
@@ -102,6 +104,13 @@ class AddAssetDialog(QDialog):
         layout.addWidget(self._screen_box)
         self._screen_box.hide()
 
+        self._anim_box = QGroupBox("Animation")
+        anim_layout = QVBoxLayout(self._anim_box)
+        self._anim_form = AnimConfigForm(self._root)
+        anim_layout.addWidget(self._anim_form)
+        layout.addWidget(self._anim_box)
+        self._anim_box.hide()
+
         self._hint = QLabel("")
         self._hint.setWordWrap(True)
         layout.addWidget(self._hint)
@@ -125,22 +134,45 @@ class AddAssetDialog(QDialog):
     def _is_screen_kind(self) -> bool:
         return str(self._kind.currentData()) == "screen"
 
+    def _is_anim_kind(self) -> bool:
+        return str(self._kind.currentData()) == "animation"
+
+    def _is_document_kind(self) -> bool:
+        return self._is_screen_kind() or self._is_anim_kind()
+
     def _sync_kind_ui(self) -> None:
+        document = self._is_document_kind()
         screen = self._is_screen_kind()
-        self._source_wrap.setVisible(not screen)
-        self._label.setVisible(not screen)
-        self._overwrite.setVisible(not screen)
-        self._opts_box.setVisible(not screen)
+        anim = self._is_anim_kind()
+        self._source_wrap.setVisible(not document)
+        self._label.setVisible(not document)
+        self._overwrite.setVisible(not document)
+        self._opts_box.setVisible(not document)
         self._screen_box.setVisible(screen)
+        self._anim_box.setVisible(anim)
         source_label = self._import_form.labelForField(self._source_wrap)
         label_label = self._import_form.labelForField(self._label)
         if source_label is not None:
-            source_label.setVisible(not screen)
+            source_label.setVisible(not document)
         if label_label is not None:
-            label_label.setVisible(not screen)
+            label_label.setVisible(not document)
         self._refresh_hint()
 
     def _refresh_hint(self) -> None:
+        if self._is_anim_kind():
+            source = Path(self._source.text().strip()).expanduser()
+            if source.suffix.lower() == ".anim" and source.is_file():
+                self._hint.setText(
+                    "This .anim is already an animation. Add opens it in the Animation editor."
+                )
+            else:
+                self._hint.setText(
+                    "Creates assets/<name>.anim. Add frames from linked BOBs and atlas "
+                    "frames in the Animation editor.\n"
+                    "Animations are project documents, not #import in rozgefac_assets.has."
+                )
+            self._overwrite.setEnabled(False)
+            return
         if self._is_screen_kind():
             source = Path(self._source.text().strip()).expanduser()
             if source.suffix.lower() == ".scr" and source.is_file():
@@ -199,7 +231,7 @@ class AddAssetDialog(QDialog):
             return
         kind = str(self._kind.currentData())
         self._sync_kind_ui()
-        if kind == "screen":
+        if kind in {"screen", "animation"}:
             return
         self._opts.set_kind(kind, apply_defaults=True)
         self._sync_atlas_xml()
@@ -219,6 +251,10 @@ class AddAssetDialog(QDialog):
         if kind == "screen":
             if path.stem:
                 self._screen_form.set_name(path.stem)
+            return
+        if kind == "animation":
+            if path.stem:
+                self._anim_form.set_name(path.stem)
             return
         reg = load_registry(self._root)
         existing = None
@@ -242,9 +278,25 @@ class AddAssetDialog(QDialog):
             self._opts.set_kind(kind, apply_defaults=True)
             self._sync_atlas_xml(path)
 
+    def _opens_selected_document(self, source: Path, suffix: str, name: str) -> bool:
+        """Open the selected document only when the form still names that file.
+
+        Add Asset prefills the Project selection. The source field is hidden for
+        Screen and Animation, so a leftover `.scr` or `.anim` path must not
+        replace a new name the user typed.
+        """
+        ident = name.strip()
+        if ident.lower().endswith(suffix):
+            ident = ident[: -len(suffix)]
+        return (
+            source.suffix.lower() == suffix
+            and source.is_file()
+            and ident == source.stem
+        )
+
     def _accept_screen(self) -> None:
         source = Path(self._source.text().strip()).expanduser()
-        if source.suffix.lower() == ".scr" and source.is_file():
+        if self._opens_selected_document(source, ".scr", self._screen_form.name()):
             self._added_rel = project_relative(self._root, source)
             self.accept()
             return
@@ -269,9 +321,39 @@ class AddAssetDialog(QDialog):
         self._added_rel = project_relative(self._root, dest)
         self.accept()
 
+    def _accept_anim(self) -> None:
+        source = Path(self._source.text().strip()).expanduser()
+        if self._opens_selected_document(source, ".anim", self._anim_form.name()):
+            self._added_rel = project_relative(self._root, source)
+            self.accept()
+            return
+        has_root = None
+        try:
+            from rozgefac.services.toolchain import load_app_toolchain
+
+            has_root = load_app_toolchain().resolved_has_root()
+        except Exception:  # noqa: BLE001
+            has_root = None
+        try:
+            dest = self._anim_form.create(
+                overwrite_assets=self._overwrite.isChecked(),
+                has_root=Path(has_root) if has_root else None,
+            )
+        except (ValueError, FileExistsError, FileNotFoundError, OSError) as exc:
+            QMessageBox.warning(self, "Add Asset", str(exc))
+            return
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Add Asset", str(exc))
+            return
+        self._added_rel = project_relative(self._root, dest)
+        self.accept()
+
     def _accept(self) -> None:
         if self._is_screen_kind():
             self._accept_screen()
+            return
+        if self._is_anim_kind():
+            self._accept_anim()
             return
         source = Path(self._source.text().strip()).expanduser()
         if not source.is_file():
@@ -280,13 +362,9 @@ class AddAssetDialog(QDialog):
         kind = str(self._kind.currentData())
         label = sanitize_label(self._label.text().strip() or source.stem)
         options = self._opts.to_options_string()
-        if kind == "atlas" and self._opts.atlas_filter_needs_selection():
-            QMessageBox.warning(
-                self,
-                "Add Asset",
-                "Frame filter is on but no frames are checked.\n"
-                "Select at least one frame, or turn off “Import only selected frames”.",
-            )
+        option_error = self._opts.options_error()
+        if option_error:
+            QMessageBox.warning(self, "Add Asset", option_error)
             return
         reg = load_registry(self._root)
 
@@ -371,7 +449,9 @@ def run_add_asset(host, *, initial: Path | None = None) -> bool:
 
         reload_open_assets_has(host)
         rel = dlg.added_relative_path()
-        if rel and rel.lower().endswith(".scr") and host.project.root is not None:
-            host.open_document(str((host.project.root / rel).resolve()))
+        if rel and host.project.root is not None:
+            suffix = Path(rel).suffix.lower()
+            if suffix in {".scr", ".anim"}:
+                host.open_document(str((host.project.root / rel).resolve()))
         return True
     return False

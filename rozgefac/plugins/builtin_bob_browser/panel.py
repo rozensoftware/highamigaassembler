@@ -60,13 +60,15 @@ class BobBrowserPanel(QWidget):
         )
         layout = QVBoxLayout(self)
         self._hint = QLabel(
-            "Drag a BOB onto the Screen editor, or click a prefab and then click the screen."
+            "Drag a BOB or animation onto the Screen editor, or click a prefab and then click the screen. With the Animation editor open, click a BOB to arm Add frame."
         )
         self._hint.setWordWrap(True)
         layout.addWidget(self._hint)
         self._list = BobPrefabList()
         layout.addWidget(self._list, 1)
         self._list.itemClicked.connect(self._on_clicked)
+        if self._screen_edit is not None:
+            self._screen_edit.prefab_armed.connect(self._on_prefab_armed)
 
         selection = host.services.get("selection") if host.services.has("selection") else None
         if selection is not None:
@@ -79,11 +81,11 @@ class BobBrowserPanel(QWidget):
         prefabs = list_bob_prefabs(root)
         if not prefabs:
             self._hint.setText(
-                "No linked BOB prefabs. Add a #import bob or atlas in Add Asset…, then refresh."
+                "No linked BOB prefabs. Add a #import bob or atlas in Add Asset…, then refresh. Saved .anim clips also appear here."
             )
             return
         self._hint.setText(
-            "Drag a BOB onto the Screen editor, or click a prefab and then click the screen."
+            "Drag a BOB or animation onto the Screen editor, or click a prefab and then click the screen. With the Animation editor open, click a BOB to arm Add frame."
         )
         for prefab in prefabs:
             item = QListWidgetItem(prefab.display_name)
@@ -97,6 +99,12 @@ class BobBrowserPanel(QWidget):
         prefab = item.data(Qt.ItemDataRole.UserRole)
         if self._screen_edit is not None and isinstance(prefab, BobPrefab):
             self._screen_edit.arm_prefab(prefab)
+
+    def _on_prefab_armed(self, prefab) -> None:
+        if prefab is not None:
+            return
+        self._list.clearSelection()
+        self._list.setCurrentRow(-1)
 
     def _icon_for(self, prefab: BobPrefab, root: Optional[Path]) -> Optional[QIcon]:
         image = self._image_for(prefab, root)
@@ -114,6 +122,15 @@ class BobBrowserPanel(QWidget):
         if self._assets is None or root is None:
             return None
         try:
+            if prefab.kind == "anim":
+                first = None
+                for item in list_bob_prefabs(root, include_anims=False):
+                    if item.label == prefab.frame:
+                        first = item
+                        break
+                if first is None:
+                    return None
+                return self._image_for(first, root)
             if prefab.kind == "bob":
                 preview = self._assets.load_image(root / prefab.source_path)
                 return self._assets.to_qimage(preview)

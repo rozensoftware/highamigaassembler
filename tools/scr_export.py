@@ -2,8 +2,8 @@
 """Parse a HAS `.scr` screen document and export loopless HAS.
 
 A `.scr` file describes one screen: display mode plus either a solid
-background color or a full-screen PNG/IFF picture. Format 2 adds a lores
-tileset and a maze map. Format 3 adds DOUBLEBUFFER and placed BOB instances.
+color-register backdrop or a full-screen PNG/IFF picture. Format 2 adds a lores
+tileset and a maze map. Format 3 adds DOUBLEBUFFER, placed BOB instances, and placed ANIM instances.
 The exporter writes loopless show HAS that calls `runtime/screen_runtime.has`.
 Companion `<name>.has` holds init/action/destroy. `--dispatch` writes the
 screen manager map. The game program owns TakeSystem, the frame loop, and
@@ -49,6 +49,7 @@ DITHERS = ("none", "fs", "ordered")
 DEFAULT_DITHER = "fs"
 IMAGE_SUFFIXES = {".png", ".iff", ".ilbm", ".lbm"}
 ATLAS_SUFFIXES = {".xml"}
+ANIM_SUFFIXES = {".anim"}
 YES_NO = {"yes": True, "no": False}
 
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -77,7 +78,7 @@ _IMPORT_RE = re.compile(
 REQUIRED_KEYS = ("SCREEN", "FORMAT", "MODE", "BACKGROUND")
 FORMAT1_KEYS = REQUIRED_KEYS + ("DITHER",)
 FORMAT2_KEYS = FORMAT1_KEYS + ("TILESET", "TILE", "MAP")
-FORMAT3_KEYS = FORMAT2_KEYS + ("DOUBLEBUFFER", "BOB")
+FORMAT3_KEYS = FORMAT2_KEYS + ("DOUBLEBUFFER", "BOB", "ANIM")
 TILE_KEYS = ("TILESET", "TILE", "MAP")
 
 
@@ -106,6 +107,22 @@ class BobInstance:
 
 
 @dataclass(frozen=True)
+class AnimInstance:
+    """One placed animation copy on a format-3 screen."""
+
+    name: str
+    prefab: str
+    source_path: str
+    source_resolved: Optional[Path] = None
+    x: int = 0
+    y: int = 0
+    visible: bool = True
+    priority: int = 0
+    opaque: bool = False
+    clip: Optional[object] = None
+
+
+@dataclass(frozen=True)
 class ScreenDoc:
     """Validated format-1, format-2, or format-3 screen description."""
 
@@ -125,6 +142,7 @@ class ScreenDoc:
     source_path: Optional[Path] = None
     double_buffer: bool = True
     bob_instances: tuple[BobInstance, ...] = ()
+    anim_instances: tuple[AnimInstance, ...] = ()
 
     @property
     def gfx_mode(self) -> int:
@@ -195,6 +213,14 @@ class ScreenDoc:
         return bool(self.bob_instances)
 
     @property
+    def has_anims(self) -> bool:
+        return bool(self.anim_instances)
+
+    @property
+    def has_objects(self) -> bool:
+        return self.has_bobs or self.has_anims
+
+    @property
     def map_width(self) -> int:
         if not self.tile_size:
             return 0
@@ -210,22 +236,36 @@ class ScreenDoc:
         name = instance.name if isinstance(instance, BobInstance) else instance
         return f"scr_{self.name}_bob_{name}"
 
+    def anim_handle(self, instance: AnimInstance | str) -> str:
+        name = instance.name if isinstance(instance, AnimInstance) else instance
+        return f"scr_{self.name}_anim_{name}"
 
-def parse_rgb4(text: str, line_no: int) -> int:
-    """Parse an Amiga RGB4 color (`$0RGB`, `$RGB`, `0x0RGB`, or decimal)."""
+    @property
+    def animate_proc(self) -> str:
+        return f"scr_{self.name}_animate"
+
+
+def parse_color_index(text: str, line_no: int, mode: str) -> int:
+    """Parse a color-register index for the screen mode."""
     raw = text.strip()
-    try:
-        if raw.startswith("$"):
-            value = int(raw[1:], 16)
-        elif raw.lower().startswith("0x"):
-            value = int(raw, 16)
-        else:
-            value = int(raw, 10)
-    except ValueError as exc:
-        raise ScrError(f"line {line_no}: invalid COLOR value {text!r}") from exc
-    if value < 0 or value > 0xFFF:
+    if mode not in MODES:
+        raise ScrError(f"line {line_no}: MODE must be {MODE_LORES} or {MODE_HIRES}")
+    max_index = int(MODES[mode]["colors"]) - 1
+    if raw.startswith("$") or raw.lower().startswith("0x"):
         raise ScrError(
-            f"line {line_no}: COLOR must be an Amiga RGB4 value $000..$FFF (got {text!r})"
+            f"line {line_no}: COLOR must be a register index 0..{max_index}, "
+            f"not an RGB value (got {text!r})"
+        )
+    try:
+        value = int(raw, 10)
+    except ValueError as exc:
+        raise ScrError(
+            f"line {line_no}: COLOR must be a register index 0..{max_index} (got {text!r})"
+        ) from exc
+    if value < 0 or value > max_index:
+        raise ScrError(
+            f"line {line_no}: COLOR must be a register index 0..{max_index} "
+            f"for MODE {mode} (got {text!r})"
         )
     return value
 
@@ -400,6 +440,95 @@ def format_bob_line(instance: BobInstance) -> str:
     return " ".join(parts)
 
 
+def _load_anim_export():
+    try:
+        from tools.anim_export import AnimError, load_anim
+    except ImportError:
+        tools_dir = Path(__file__).resolve().parent
+        if str(tools_dir) not in sys.path:
+            sys.path.insert(0, str(tools_dir))
+        from anim_export import AnimError, load_anim  # type: ignore
+    return AnimError, load_anim
+
+
+def parse_anim_line(
+    value: str,
+    line_no: int,
+    *,
+    base_dir: Path,
+    source: Optional[Path],
+    width: int,
+    height: int,
+) -> AnimInstance:
+    """Parse one FORMAT 3 ANIM record."""
+    match = _BOB_RE.match(value.strip())
+    if not match:
+        raise ScrError(
+            f"line {line_no}: ANIM must be "
+            'NAME PREFAB label FROM "path.anim" X n Y n '
+            "[VISIBLE yes|no] [PRIORITY n] [OPAQUE yes|no]"
+        )
+    name = match.group(1)
+    prefab = match.group(2)
+    source_path = match.group(3)
+    frame = match.group(4) or match.group(5)
+    x = int(match.group(6), 10)
+    y = int(match.group(7), 10)
+    visible = True if match.group(8) is None else _parse_yes_no(match.group(8), line_no, "VISIBLE")
+    priority = 0 if match.group(9) is None else int(match.group(9), 10)
+    opaque = False if match.group(10) is None else _parse_yes_no(match.group(10), line_no, "OPAQUE")
+    if frame:
+        raise ScrError(f"line {line_no}: ANIM records do not take FRAME")
+    if Path(source_path).suffix.lower() not in ANIM_SUFFIXES:
+        raise ScrError(f"line {line_no}: ANIM FROM must be a .anim path (got {source_path!r})")
+    resolved = (base_dir / source_path).resolve()
+    clip = None
+    if source is not None and not resolved.is_file():
+        raise ScrError(f"line {line_no}: ANIM source not found: {resolved}")
+    if resolved.is_file():
+        AnimError, load_anim = _load_anim_export()
+        try:
+            clip = load_anim(resolved, require_frames=True)
+        except AnimError as extra:
+            raise ScrError(f"line {line_no}: {extra}") from extra
+        if clip.name != prefab:
+            raise ScrError(
+                f"line {line_no}: ANIM PREFAB {prefab!r} does not match clip name {clip.name!r}"
+            )
+    if x < 0 or y < 0 or x >= width or y >= height:
+        raise ScrError(
+            f"line {line_no}: ANIM {name} origin {x},{y} is outside the {width}x{height} screen"
+        )
+    return AnimInstance(
+        name=name,
+        prefab=prefab,
+        source_path=source_path,
+        source_resolved=resolved,
+        x=x,
+        y=y,
+        visible=visible,
+        priority=priority,
+        opaque=opaque,
+        clip=clip,
+    )
+
+
+def format_anim_line(instance: AnimInstance) -> str:
+    """Serialize one ANIM instance to a `.scr` line."""
+    return " ".join(
+        [
+            f"ANIM {instance.name}",
+            f"PREFAB {instance.prefab}",
+            f'FROM "{instance.source_path}"',
+            f"X {instance.x}",
+            f"Y {instance.y}",
+            f"VISIBLE {'yes' if instance.visible else 'no'}",
+            f"PRIORITY {instance.priority}",
+            f"OPAQUE {'yes' if instance.opaque else 'no'}",
+        ]
+    )
+
+
 def unique_bob_name(prefab: str, existing: Sequence[str]) -> str:
     """Return a unique HAS identifier based on a prefab label."""
     stem = prefab if _NAME_RE.match(prefab) else "bob"
@@ -416,6 +545,7 @@ def parse_scr_text(text: str, source_path: Optional[Path] = None) -> ScreenDoc:
     fields: dict[str, tuple[str, int]] = {}
     map_rows: list[tuple[int, ...]] = []
     bob_values: list[tuple[str, int]] = []
+    anim_values: list[tuple[str, int]] = []
     map_started = False
     map_line = 0
 
@@ -448,6 +578,11 @@ def parse_scr_text(text: str, source_path: Optional[Path] = None) -> ScreenDoc:
             if not value:
                 raise ScrError(f"line {line_no}: BOB needs a value")
             bob_values.append((value, line_no))
+            continue
+        if key == "ANIM":
+            if not value:
+                raise ScrError(f"line {line_no}: ANIM needs a value")
+            anim_values.append((value, line_no))
             continue
         if key not in FORMAT3_KEYS:
             raise ScrError(f"line {line_no}: unknown key {match.group(1)!r}")
@@ -485,6 +620,8 @@ def parse_scr_text(text: str, source_path: Optional[Path] = None) -> ScreenDoc:
         extra = present_tile_keys + (["DOUBLEBUFFER"] if "DOUBLEBUFFER" in fields else [])
         if bob_values:
             extra.append("BOB")
+        if anim_values:
+            extra.append("ANIM")
         if extra:
             raise ScrError(
                 "FORMAT 1 does not allow "
@@ -495,6 +632,8 @@ def parse_scr_text(text: str, source_path: Optional[Path] = None) -> ScreenDoc:
         extra = (["DOUBLEBUFFER"] if "DOUBLEBUFFER" in fields else [])
         if bob_values:
             extra.append("BOB")
+        if anim_values:
+            extra.append("ANIM")
         if extra:
             raise ScrError(
                 "FORMAT 2 does not allow "
@@ -635,6 +774,23 @@ def parse_scr_text(text: str, source_path: Optional[Path] = None) -> ScreenDoc:
         seen_bobs.add(instance.name)
         bob_instances.append(instance)
 
+    anim_instances: list[AnimInstance] = []
+    if anim_values and format_version != FORMAT_3:
+        raise ScrError("ANIM records require FORMAT 3")
+    for value, line_no in anim_values:
+        instance = parse_anim_line(
+            value,
+            line_no,
+            base_dir=base_dir,
+            source=source,
+            width=width,
+            height=height,
+        )
+        if instance.name in seen_bobs:
+            raise ScrError(f"line {line_no}: duplicate object name {instance.name!r}")
+        seen_bobs.add(instance.name)
+        anim_instances.append(instance)
+
     common = dict(
         name=name,
         mode=mode,
@@ -648,6 +804,7 @@ def parse_scr_text(text: str, source_path: Optional[Path] = None) -> ScreenDoc:
         source_path=source,
         double_buffer=double_buffer,
         bob_instances=tuple(bob_instances),
+        anim_instances=tuple(anim_instances),
     )
 
     if color_match:
@@ -657,7 +814,7 @@ def parse_scr_text(text: str, source_path: Optional[Path] = None) -> ScreenDoc:
             )
         return ScreenDoc(
             background_kind="color",
-            color=parse_rgb4(color_match.group(1), bg_line),
+            color=parse_color_index(color_match.group(1), bg_line, mode),
             **common,
         )
 
@@ -681,10 +838,11 @@ def parse_scr_text(text: str, source_path: Optional[Path] = None) -> ScreenDoc:
             mode=mode,
             double_buffer=double_buffer,
             bob_instances=tuple(bob_instances),
+            anim_instances=tuple(anim_instances),
         )
 
     raise ScrError(
-        f"line {bg_line}: BACKGROUND must be COLOR <rgb4> or IMAGE \"<path>\""
+        f"line {bg_line}: BACKGROUND must be COLOR <register-index> or IMAGE \"<path>\""
     )
 
 
@@ -711,7 +869,7 @@ def dump_scr(doc: ScreenDoc) -> str:
     ]
     if doc.background_kind == "color":
         color = 0 if doc.color is None else doc.color
-        lines.append(f"BACKGROUND COLOR ${color:03X}")
+        lines.append(f"BACKGROUND COLOR {color}")
     else:
         path = doc.image_path or ""
         lines.append(f'BACKGROUND IMAGE "{path}"')
@@ -721,6 +879,8 @@ def dump_scr(doc: ScreenDoc) -> str:
         lines.append(f"DOUBLEBUFFER {'yes' if doc.double_buffer else 'no'}")
         for instance in doc.bob_instances:
             lines.append(format_bob_line(instance))
+        for instance in doc.anim_instances:
+            lines.append(format_anim_line(instance))
     if doc.has_tiles:
         lines.append(f'TILESET "{doc.tileset_path}"')
         lines.append(f"TILE {doc.tile_size}")
@@ -864,6 +1024,8 @@ def export_dispatch(docs: Sequence[ScreenDoc]) -> str:
         lines.append(f"extern func {doc.action_proc}() -> int;")
         lines.append(f"extern func {doc.destroy_proc}() -> int;")
         lines.append(f"extern func {doc.release_proc}() -> int;")
+        if doc.has_anims:
+            lines.append(f"extern func {doc.animate_proc}() -> int;")
     if docs:
         lines.append("")
     lines.extend(
@@ -928,14 +1090,30 @@ def export_dispatch(docs: Sequence[ScreenDoc]) -> str:
             ]
         )
     else:
+        if any(doc.has_anims for doc in docs):
+            lines.append("        var result: int;")
+            lines.append("")
         for doc in docs:
-            lines.extend(
-                [
-                    f"        if (id == {doc.screen_id_const}) {{",
-                    f"            return {doc.action_proc}();",
-                    "        }",
-                ]
-            )
+            if doc.has_anims:
+                lines.extend(
+                    [
+                        f"        if (id == {doc.screen_id_const}) {{",
+                        f"            result = {doc.action_proc}();",
+                        "            if (result != 0) {",
+                        "                return result;",
+                        "            }",
+                        f"            return {doc.animate_proc}();",
+                        "        }",
+                    ]
+                )
+            else:
+                lines.extend(
+                    [
+                        f"        if (id == {doc.screen_id_const}) {{",
+                        f"            return {doc.action_proc}();",
+                        "        }",
+                    ]
+                )
         lines.append("        return -1;")
     lines.extend(
         [
@@ -1196,14 +1374,60 @@ def _sorted_bobs(doc: ScreenDoc) -> list[BobInstance]:
     return [item[1] for item in indexed]
 
 
+def _anim_first_bob(instance: AnimInstance) -> Optional[BobInstance]:
+    clip = instance.clip
+    if clip is None or not getattr(clip, "frames", ()):
+        return None
+    frame = clip.frames[0]
+    return BobInstance(
+        name=instance.name,
+        prefab=frame.prefab,
+        source_path=frame.source_path,
+        source_resolved=frame.source_resolved,
+        frame=frame.frame,
+    )
+
+
+def _object_palette_label(doc: ScreenDoc) -> Optional[str]:
+    if doc.bob_instances:
+        return prefab_palette_label(doc, doc.bob_instances[0])
+    if doc.anim_instances:
+        first = _anim_first_bob(doc.anim_instances[0])
+        if first is not None:
+            return prefab_palette_label(doc, first)
+    return None
+
+
+def _sorted_objects(doc: ScreenDoc) -> list[tuple[str, object]]:
+    items: list[tuple[int, int, str, object]] = []
+    index = 0
+    for instance in doc.bob_instances:
+        items.append((instance.priority, index, "bob", instance))
+        index += 1
+    for instance in doc.anim_instances:
+        items.append((instance.priority, index, "anim", instance))
+        index += 1
+    items.sort(key=lambda item: (item[0], item[1]))
+    return [(kind, obj) for _, _, kind, obj in items]
+
+
 def _emit_bob_paste(doc: ScreenDoc, lines: list[str]) -> None:
-    for instance in _sorted_bobs(doc):
+    for kind, instance in _sorted_objects(doc):
         if not instance.visible:
             continue
         mode = 0 if instance.opaque else 1
-        handle = doc.bob_handle(instance)
-        lines.append(
-            f"        call PasteBob({handle}, {instance.x}, {instance.y}, {mode});"
+        if kind == "bob":
+            handle = doc.bob_handle(instance)
+            lines.append(
+                f"        call PasteBob({handle}, {instance.x}, {instance.y}, {mode});"
+            )
+            continue
+        lines.extend(
+            [
+                f'        obj_id = BobFind("{instance.name}");',
+                "        obj_frame = BobHandle(obj_id);",
+                f"        call PasteBob(obj_frame, {instance.x}, {instance.y}, {mode});",
+            ]
         )
 
 
@@ -1249,7 +1473,7 @@ def export_has(doc: ScreenDoc, output_path: Path) -> str:
             ]
         )
 
-    if doc.has_bobs:
+    if doc.has_objects:
         seen_extern: set[str] = set()
         for instance in doc.bob_instances:
             if instance.prefab not in seen_extern:
@@ -1259,14 +1483,38 @@ def export_has(doc: ScreenDoc, output_path: Path) -> str:
             if palette not in seen_extern:
                 lines.append(f"extern var {palette}: int;")
                 seen_extern.add(palette)
+        for instance in doc.anim_instances:
+            clip = instance.clip
+            if clip is None:
+                raise ScrError(f"ANIM {instance.name} is missing a loaded clip")
+            for frame in clip.frames:
+                if frame.prefab not in seen_extern:
+                    lines.append(f"extern var {frame.prefab}: int;")
+                    seen_extern.add(frame.prefab)
+                fake = BobInstance(
+                    name=instance.name,
+                    prefab=frame.prefab,
+                    source_path=frame.source_path,
+                    source_resolved=frame.source_resolved,
+                    frame=frame.frame,
+                )
+                palette = prefab_palette_label(doc, fake)
+                if palette not in seen_extern:
+                    lines.append(f"extern var {palette}: int;")
+                    seen_extern.add(palette)
         lines.append("")
         lines.append(f"bss scr_{doc.name}_bobs:")
         for instance in doc.bob_instances:
             handle = doc.bob_handle(instance)
             lines.append(f"    {handle}.l: 1")
+        for instance in doc.anim_instances:
+            handle = doc.anim_handle(instance)
+            lines.append(f"    {handle}.l: 1")
         lines.append("")
         for instance in doc.bob_instances:
             lines.append(f"public {doc.bob_handle(instance)};")
+        for instance in doc.anim_instances:
+            lines.append(f"public {doc.anim_handle(instance)};")
         lines.append("")
 
     both = doc.double_buffer or doc.format_version != FORMAT_3
@@ -1276,7 +1524,7 @@ def export_has(doc: ScreenDoc, output_path: Path) -> str:
 
     lines.append("extern func ScrSetMode(mode: int) -> int;")
     if doc.background_kind == "color":
-        lines.append(f"extern func {color_proc}(rgb: int) -> int;")
+        lines.append(f"extern func {color_proc}(index: int) -> int;")
     else:
         lines.append(
             f"extern func {picture_proc}(pic: ptr, palette: ptr, color_count: int) -> int;"
@@ -1286,7 +1534,7 @@ def export_has(doc: ScreenDoc, output_path: Path) -> str:
             f"extern func {tiles_proc}(palette: ptr, color_count: int, tileset: ptr, "
             "map: ptr, tile: int, map_w: int, map_h: int, planes: int) -> int;"
         )
-    if doc.has_bobs:
+    if doc.has_objects:
         lines.extend(
             [
                 "extern func LoadPalette(palette: ptr, count: int) -> int;",
@@ -1297,13 +1545,37 @@ def export_has(doc: ScreenDoc, output_path: Path) -> str:
                 "extern func BobMgrReset() -> int;",
             ]
         )
-        if doc.double_buffer:
+        if doc.has_anims:
+            lines.extend(
+                [
+                    "extern func CreateBobAnimation(descriptor: int, delay: int, save_background: int) -> int;",
+                    "extern func AddBobAnimationFrame(animation: int, descriptor: int, delay: int) -> int;",
+                    "extern func PlayBobAnimation(animation: int, mode: int) -> int;",
+                    "extern func BobRegisterAnim(name: ptr, animation: int, x: int, y: int, visible: int, priority: int, opaque: int) -> int;",
+                    "extern func BobFind(name: ptr) -> int;",
+                    "extern func BobHandle(id: int) -> int;",
+                    "extern func BobDrawVisible() -> int;",
+                    "extern func BobAdvanceAnims() -> int;",
+                    "extern func BobPasteVisible() -> int;",
+                    "extern func BobEraseVisible(backdrop: ptr) -> int;",
+                    "extern func BobRememberVisible() -> int;",
+                    "extern func ScrCaptureBackdrop() -> int;",
+                    "extern func ScrBackdrop() -> int;",
+                ]
+            )
+        if doc.double_buffer or doc.has_anims:
             lines.append("extern func SwapScreen() -> int;")
     lines.extend(
         [
             "",
             f"public {doc.show_proc};",
             f"public {doc.release_proc};",
+        ]
+    )
+    if doc.has_anims:
+        lines.append(f"public {doc.animate_proc};")
+    lines.extend(
+        [
             "",
             f"code scr_{doc.name}:",
             f"    proc {doc.show_proc}() -> int {{",
@@ -1312,13 +1584,21 @@ def export_has(doc: ScreenDoc, output_path: Path) -> str:
             "        }",
         ]
     )
+    if (
+        doc.has_objects
+        and doc.background_kind == "color"
+        and not doc.has_tiles
+    ):
+        palette = _object_palette_label(doc)
+        if palette:
+            lines.append(f"        call LoadPalette(&{palette}, {doc.color_count});")
 
-    needs_tail = doc.has_bobs or (doc.format_version == FORMAT_3 and not doc.double_buffer)
+    needs_tail = doc.has_objects or (doc.format_version == FORMAT_3 and not doc.double_buffer)
     if doc.has_tiles:
         color = 0 if doc.color is None else doc.color
         lines.extend(
             [
-                f"        if ({color_proc}(${color:03X}) < 0) {{",
+                f"        if ({color_proc}({color}) < 0) {{",
                 "            return -1;",
                 "        }",
             ]
@@ -1342,13 +1622,13 @@ def export_has(doc: ScreenDoc, output_path: Path) -> str:
         if needs_tail:
             lines.extend(
                 [
-                    f"        if ({color_proc}(${doc.color:03X}) < 0) {{",
+                    f"        if ({color_proc}({doc.color}) < 0) {{",
                     "            return -1;",
                     "        }",
                 ]
             )
         else:
-            lines.append(f"        return {color_proc}(${doc.color:03X});")
+            lines.append(f"        return {color_proc}({doc.color});")
     else:
         picture_call = (
             f"{picture_proc}(&{doc.picture_label}, "
@@ -1365,18 +1645,18 @@ def export_has(doc: ScreenDoc, output_path: Path) -> str:
         else:
             lines.append(f"        return {picture_call};")
 
-    if doc.has_bobs:
-        if doc.background_kind == "color" and not doc.has_tiles:
-            first = doc.bob_instances[0]
-            palette = prefab_palette_label(doc, first)
-            lines.append(f"        call LoadPalette(&{palette}, {doc.color_count});")
-        lines.extend(
-            [
-                "        if (BobCatalogRegister() < 0) {",
-                "            return -1;",
-                "        }",
-            ]
-        )
+    if doc.has_objects:
+        if doc.has_anims:
+            lines.append("        var obj_id: int;")
+            lines.append("        var obj_frame: int;")
+        if doc.has_bobs:
+            lines.extend(
+                [
+                    "        if (BobCatalogRegister() < 0) {",
+                    "            return -1;",
+                    "        }",
+                ]
+            )
         for instance in doc.bob_instances:
             handle = doc.bob_handle(instance)
             visible = 1 if instance.visible else 0
@@ -1392,10 +1672,54 @@ def export_has(doc: ScreenDoc, output_path: Path) -> str:
                     "        }",
                 ]
             )
+        for instance in doc.anim_instances:
+            clip = instance.clip
+            if clip is None or not clip.frames:
+                raise ScrError(f"ANIM {instance.name} is missing frames")
+            handle = doc.anim_handle(instance)
+            first = clip.frames[0]
+            visible = 1 if instance.visible else 0
+            opaque = 1 if instance.opaque else 0
+            lines.extend(
+                [
+                    f"        {handle} = CreateBobAnimation(&{first.prefab}, {clip.delay}, 0);",
+                    f"        if ({handle} == -1) {{",
+                    "            return -1;",
+                    "        }",
+                ]
+            )
+            for frame in clip.frames[1:]:
+                lines.extend(
+                    [
+                        f"        if (AddBobAnimationFrame({handle}, &{frame.prefab}, {clip.delay}) < 0) {{",
+                        "            return -1;",
+                        "        }",
+                    ]
+                )
+            lines.extend(
+                [
+                    f"        call PlayBobAnimation({handle}, {clip.play_mode});",
+                    f'        if (BobRegisterAnim("{instance.name}", {handle}, {instance.x}, {instance.y}, {visible}, {instance.priority}, {opaque}) < 0) {{',
+                    "            return -1;",
+                    "        }",
+                ]
+            )
+        if doc.has_anims:
+            lines.extend(
+                [
+                    "        if (ScrCaptureBackdrop() < 0) {",
+                    "            return -1;",
+                    "        }",
+                ]
+            )
         _emit_bob_paste(doc, lines)
+        if doc.has_anims:
+            lines.append("        call BobRememberVisible();")
         if doc.double_buffer:
             lines.append("        call SwapScreen();")
             _emit_bob_paste(doc, lines)
+            if doc.has_anims:
+                lines.append("        call BobRememberVisible();")
             lines.append("        call SwapScreen();")
         lines.append("        return 0;")
     elif needs_tail:
@@ -1405,13 +1729,40 @@ def export_has(doc: ScreenDoc, output_path: Path) -> str:
         [
             "    }",
             "",
+        ]
+    )
+    if doc.has_anims:
+        lines.extend(
+            [
+                f"    proc {doc.animate_proc}() -> int {{",
+            ]
+        )
+        if doc.double_buffer:
+            lines.append("        call SwapScreen();")
+        lines.extend(
+            [
+                "        call BobAdvanceAnims();",
+                "        if (BobEraseVisible(ScrBackdrop()) < 0) {",
+                "            return -1;",
+                "        }",
+                "        call BobPasteVisible();",
+                "        return 0;",
+                "    }",
+                "",
+            ]
+        )
+    lines.extend(
+        [
             f"    proc {doc.release_proc}() -> int {{",
         ]
     )
-    if doc.has_bobs:
+    if doc.has_objects:
         lines.append("        call BobMgrReset();")
         for instance in doc.bob_instances:
             handle = doc.bob_handle(instance)
+            lines.append(f"        {handle} = 0;")
+        for instance in doc.anim_instances:
+            handle = doc.anim_handle(instance)
             lines.append(f"        {handle} = 0;")
     lines.extend(["        return 0;", "    }", ""])
     return "\n".join(lines)
@@ -1515,6 +1866,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         if args.validate:
             kind = "tiles" if doc.has_tiles else doc.background_kind
             extra = f", bobs={len(doc.bob_instances)}" if doc.has_bobs else ""
+            if doc.has_anims:
+                extra += f", anims={len(doc.anim_instances)}"
             print(f"{scr_path}: OK ({doc.name}, {doc.mode}, {kind}{extra})")
             return 0
         if args.ensure_codebehind:

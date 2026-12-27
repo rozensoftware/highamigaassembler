@@ -48,6 +48,11 @@ WAITBLIT:MACRO
     XDEF Show
     XDEF SwapScreen
     XDEF ClearScreen
+    XDEF FillScreen
+    XDEF CopyScreen
+    XDEF CopyScreenTo
+    XDEF BlitScreenRect
+    XDEF GetScreenBufferId
     XDEF SetPixel
     XDEF POINT
     XDEF PLOT
@@ -828,6 +833,352 @@ ClearPlayfield:
     moveq #-1,d0
 .clpf_done:
     unlk a6
+    rts
+
+; -----------------------------------------------------------------------------
+; Function: FillScreen
+; Input: 8(a6)=color index
+; Output: d0=0 on success, -1 on error
+; Description: Blitter-fills the current mode 0/1 buffer with a palette index.
+; Notes: Index 0 uses ClearScreen. Mode 0 accepts 0..31; mode 1 accepts 0..15.
+;        Other modes return -1. Preserves a5 as CUSTOM.
+; -----------------------------------------------------------------------------
+FillScreen:
+    link a6,#0
+    movem.l d1-d5/a0-a1,-(sp)
+    lea CUSTOM,a5
+    move.l 8(a6),d1
+    move.w gfx_current_mode,d2
+    tst.w d2
+    beq .fs_lores
+    cmp.w #1,d2
+    bne .fs_error
+    cmp.l #15,d1
+    bhi .fs_error
+    moveq #4,d3                     ; planes
+    moveq #40,d4                    ; words per plane row
+    move.w #80,d5                   ; bytes per plane row
+    bra .fs_index_ok
+.fs_lores:
+    cmp.l #31,d1
+    bhi .fs_error
+    moveq #5,d3
+    moveq #20,d4
+    move.w #40,d5
+.fs_index_ok:
+    tst.l d1
+    bne .fs_fill
+    jsr gfx_clear_screen
+    moveq #0,d0
+    bra .fs_done
+
+.fs_fill:
+    move.l gfx_current_screen_ptr,a0
+    cmpa.l #0,a0
+    beq .fs_error
+    moveq #0,d2                     ; plane index
+.fs_plane:
+    move.l a0,a1
+    move.w d2,d0
+    mulu.w d5,d0
+    adda.l d0,a1
+
+    WAITBLIT
+    move.l a1,BLTDPT(a5)
+    move.w d5,d0
+    mulu.w d3,d0
+    sub.w d5,d0                     ; interleaved modulo: skip the other planes
+    move.w d0,BLTDMOD(a5)
+    move.w #0,BLTCON1(a5)
+    move.w #$0100,d0                ; USED, minterm $00 -> D=0
+    btst d2,d1
+    beq.s .fs_con0
+    move.w #$01FF,d0                ; USED, minterm $FF -> D=1
+.fs_con0:
+    move.w d0,BLTCON0(a5)
+    move.w #256,d0
+    lsl.w #6,d0
+    or.w d4,d0
+    move.w d0,BLTSIZE(a5)
+    WAITBLIT
+
+    addq.w #1,d2
+    cmp.w d3,d2
+    bne .fs_plane
+
+    move.w #0,gfx_text_cursor_x
+    move.w #0,gfx_text_cursor_y
+    moveq #0,d0
+    bra .fs_done
+.fs_error:
+    moveq #-1,d0
+.fs_done:
+    movem.l (sp)+,d1-d5/a0-a1
+    unlk a6
+    rts
+
+; -----------------------------------------------------------------------------
+; Function: CopyScreen
+; Input: 8(a6)=picture_address
+; Output: d0=0 on success, -1 on error
+; Description: Blitter-copies a mode-sized chip picture into the current buffer.
+; Notes: Mode 0/1 only. Source must be chip RAM. HAM6 is rejected.
+; -----------------------------------------------------------------------------
+CopyScreen:
+    link a6,#0
+    movem.l d1-d2/a0-a1,-(sp)
+    lea CUSTOM,a5
+    move.l 8(a6),a0
+    cmpa.l #0,a0
+    beq .cs_error
+    move.l gfx_current_screen_ptr,a1
+    cmpa.l #0,a1
+    beq .cs_error
+    move.w gfx_current_mode,d2
+    tst.w d2
+    beq .cs_lores
+    cmp.w #1,d2
+    bne .cs_error
+    move.w #640,d1
+    bra .cs_blit
+.cs_lores:
+    move.w #400,d1
+.cs_blit:
+    WAITBLIT
+    move.l a0,BLTAPT(a5)
+    move.l a1,BLTDPT(a5)
+    move.w #0,BLTAMOD(a5)
+    move.w #0,BLTDMOD(a5)
+    move.w #$09F0,BLTCON0(a5)       ; USEA|USED, D=A
+    move.w #0,BLTCON1(a5)
+    lsl.w #6,d1                     ; height; width field 0 means 64 words
+    move.w d1,BLTSIZE(a5)
+    WAITBLIT
+    moveq #0,d0
+    bra .cs_done
+.cs_error:
+    moveq #-1,d0
+.cs_done:
+    movem.l (sp)+,d1-d2/a0-a1
+    unlk a6
+    rts
+
+; -----------------------------------------------------------------------------
+; Function: CopyScreenTo
+; Input: 8(a6)=destination
+; Output: d0=0 on success, -1 on error
+; Description: Blitter-copies the current mode 0/1 buffer into a chip buffer.
+; Notes: Destination must be chip RAM and the same size as the active buffer.
+; -----------------------------------------------------------------------------
+CopyScreenTo:
+    link a6,#0
+    movem.l d1-d2/a0-a1,-(sp)
+    lea CUSTOM,a5
+    move.l 8(a6),a1
+    cmpa.l #0,a1
+    beq .cst_error
+    move.l gfx_current_screen_ptr,a0
+    cmpa.l #0,a0
+    beq .cst_error
+    move.w gfx_current_mode,d2
+    tst.w d2
+    beq .cst_lores
+    cmp.w #1,d2
+    bne .cst_error
+    move.w #640,d1
+    bra .cst_blit
+.cst_lores:
+    move.w #400,d1
+.cst_blit:
+    WAITBLIT
+    move.l a0,BLTAPT(a5)
+    move.l a1,BLTDPT(a5)
+    move.w #$FFFF,BLTAFWM(a5)
+    move.w #$FFFF,BLTALWM(a5)
+    move.w #0,BLTAMOD(a5)
+    move.w #0,BLTDMOD(a5)
+    move.w #$09F0,BLTCON0(a5)
+    move.w #0,BLTCON1(a5)
+    lsl.w #6,d1
+    move.w d1,BLTSIZE(a5)
+    WAITBLIT
+    moveq #0,d0
+    bra .cst_done
+.cst_error:
+    moveq #-1,d0
+.cst_done:
+    movem.l (sp)+,d1-d2/a0-a1
+    unlk a6
+    rts
+
+; -----------------------------------------------------------------------------
+; Function: BlitScreenRect
+; Input: 8(a6)=source, 12(a6)=x, 16(a6)=y, 20(a6)=w, 24(a6)=h
+; Output: d0=0 on success, -1 on error
+; Description: Copies a clipped rectangle from a mode-sized chip picture into
+;              the current mode 0/1 buffer. The span is expanded to whole words
+;              so a shifted BOB paste is fully covered.
+; Notes: Source and the current buffer use the same interleaved layout.
+;        An empty clipped rectangle returns 0. Preserves a5 as CUSTOM.
+; -----------------------------------------------------------------------------
+BlitScreenRect:
+    link a6,#-16
+    movem.l d2-d7/a2-a3,-(sp)
+    lea CUSTOM,a5
+    move.l 8(a6),a2
+    cmpa.l #0,a2
+    beq .bsr_error
+    move.l gfx_current_screen_ptr,a3
+    cmpa.l #0,a3
+    beq .bsr_error
+
+    move.w gfx_current_mode,d0
+    tst.w d0
+    beq .bsr_lores
+    cmp.w #1,d0
+    bne .bsr_error
+    move.w #640,d6                  ; screen width
+    moveq #4,d5                     ; planes
+    move.w #80,d4                   ; plane row bytes
+    bra .bsr_mode_ok
+.bsr_lores:
+    move.w #320,d6
+    moveq #5,d5
+    move.w #40,d4
+.bsr_mode_ok:
+    move.w d5,-8(a6)                ; planes
+    move.w d4,-10(a6)               ; plane row bytes
+
+    move.l 12(a6),d1                ; x
+    move.l 16(a6),d2                ; y
+    move.l 20(a6),d3                ; w
+    move.l 24(a6),d7                ; h
+    tst.l d3
+    ble .bsr_ok
+    tst.l d7
+    ble .bsr_ok
+
+    tst.l d2
+    bpl .bsr_y_pos
+    add.l d2,d7
+    moveq #0,d2
+.bsr_y_pos:
+    cmp.l #256,d2
+    bge .bsr_ok
+    move.l d2,d0
+    add.l d7,d0
+    cmp.l #256,d0
+    ble .bsr_y_ok
+    move.l #256,d7
+    sub.l d2,d7
+.bsr_y_ok:
+    tst.l d7
+    ble .bsr_ok
+    move.w d7,-2(a6)                ; clipped height
+
+    move.l d1,d0
+    add.l d3,d0                     ; right edge
+    tst.l d1
+    bpl .bsr_x_pos
+    moveq #0,d1
+.bsr_x_pos:
+    cmp.l d6,d0
+    ble .bsr_x_right
+    move.l d6,d0
+.bsr_x_right:
+    cmp.l d6,d1
+    bge .bsr_ok
+    cmp.l d1,d0
+    ble .bsr_ok
+    andi.l #$FFFFFFF0,d1            ; left word
+    addi.l #15,d0
+    andi.l #$FFFFFFF0,d0            ; right word edge
+    cmp.l d6,d0
+    ble .bsr_x_aligned
+    move.l d6,d0
+.bsr_x_aligned:
+    sub.l d1,d0
+    ble .bsr_ok
+    lsr.l #3,d0                     ; width bytes
+    move.w d0,-16(a6)
+    lsr.l #1,d0                     ; width words
+    beq .bsr_ok
+    move.w d0,-4(a6)
+
+    move.w -10(a6),d6
+    mulu.w -8(a6),d6                ; interleaved scanline stride
+    move.w d2,d7                    ; clipped y
+    mulu.w d6,d7
+    move.l d1,d0
+    lsr.l #3,d0                     ; left byte offset
+    add.l d0,d7
+    move.l d7,-14(a6)               ; byte offset of the left edge on plane 0
+    move.w d6,d1
+    sub.w -16(a6),d1
+    move.w d1,-6(a6)                ; modulo
+
+    moveq #0,d2                     ; plane index
+.bsr_plane:
+    move.l a2,a0
+    adda.l -14(a6),a0
+    move.w d2,d0
+    mulu.w -10(a6),d0
+    adda.l d0,a0
+    move.l a3,a1
+    adda.l -14(a6),a1
+    adda.l d0,a1
+    WAITBLIT
+    move.l a0,BLTAPT(a5)
+    move.l a1,BLTDPT(a5)
+    move.w #$FFFF,BLTAFWM(a5)
+    move.w #$FFFF,BLTALWM(a5)
+    move.w -6(a6),BLTAMOD(a5)
+    move.w -6(a6),BLTDMOD(a5)
+    move.w #$09F0,BLTCON0(a5)       ; USEA|USED, D=A
+    move.w #0,BLTCON1(a5)
+    move.w -2(a6),d0
+    lsl.w #6,d0
+    or.w -4(a6),d0
+    move.w d0,BLTSIZE(a5)
+    WAITBLIT
+    addq.w #1,d2
+    cmp.w -8(a6),d2
+    bne .bsr_plane
+
+.bsr_ok:
+    moveq #0,d0
+    bra .bsr_done
+.bsr_error:
+    moveq #-1,d0
+.bsr_done:
+    movem.l (sp)+,d2-d7/a2-a3
+    unlk a6
+    rts
+
+; -----------------------------------------------------------------------------
+; Function: GetScreenBufferId
+; Input: none
+; Output: d0=0 or 1 for the current mode 0/1 buffer, else 0
+; Description: Returns which double buffer gfx_current_screen_ptr selects.
+; -----------------------------------------------------------------------------
+GetScreenBufferId:
+    move.l gfx_current_screen_ptr,d0
+    move.w gfx_current_mode,d1
+    cmp.w #1,d1
+    beq .gsb_hires
+    lea gfx_screen2,a0
+    cmp.l a0,d0
+    beq .gsb_one
+    moveq #0,d0
+    rts
+.gsb_hires:
+    lea gfx_screen2_hires,a0
+    cmp.l a0,d0
+    beq .gsb_one
+    moveq #0,d0
+    rts
+.gsb_one:
+    moveq #1,d0
     rts
 
 ; -----------------------------------------------------------------------------

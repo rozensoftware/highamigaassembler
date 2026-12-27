@@ -367,6 +367,10 @@ def build_exe_from_asm(
         include_dirs = [lib_path] if lib_path.is_dir() else []
         # Also allow INCLUDEs relative to the asm file directory.
         include_dirs.append(asm_path.parent)
+        # Atlas masters INCLUDE sibling fragments by basename from the asset outdir.
+        gen_dir = asm_path.parent / "gen"
+        if gen_dir.is_dir():
+            include_dirs.append(gen_dir)
 
         prog_obj = work / (asm_path.stem + ".o")
         assemble_object(

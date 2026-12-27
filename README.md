@@ -70,7 +70,8 @@ If a feature cannot preserve predictable assembly behavior, it belongs in toolin
 
 [RozGEfAC](rozgefac/README.md) is the integrated desktop environment for HAS
 developers. It brings HAS and assembly editing, project and asset management,
-the Screen editor with BOB placement and names, Project Properties for linked libraries,
+the Screen editor with BOB and animation placement and canvas playback of placed clips, the Animation editor,
+Project Properties for linked libraries,
 build output, and CPU debugging together in one plugin-hosted IDE. On Linux it
 can also build and launch projects in FS-UAE or WinUAE. The compiler remains
 usable from the command line without the IDE.
@@ -211,7 +212,7 @@ Legacy two-step scripts remain available: `./scripts/build.sh` and
 - **[docs/SHIFT_OPERATORS.md](docs/SHIFT_OPERATORS.md)** - Shift operation details
 - **[docs/SCROLL_FUNCTION.md](docs/SCROLL_FUNCTION.md)** - Pixel scrolling and hardware fine-scroll behavior
 - **[docs/PYTHON_INTEGRATION.md](docs/PYTHON_INTEGRATION.md)** - Using Python for code generation
-- **[docs/SCREEN_FILE.md](docs/SCREEN_FILE.md)** - `.scr` screen documents, maze tiles, format 3 BOB placement, names, and double-buffer flag, named BOB manager, HAS export, code-behind init/action/destroy, `screen_main.has`, RozGEfAC Screen editor / BOB dock / Screen asset, and game-owned frame loop
+- **[docs/SCREEN_FILE.md](docs/SCREEN_FILE.md)** - `.scr` screen documents, maze tiles, format 3 BOB and ANIM placement, `.anim` clips, names, and double-buffer flag, named BOB manager, auto-play animation tick, HAS export, code-behind init/action/destroy, `screen_main.has`, RozGEfAC Screen editor / Animation editor / BOB dock / Screen and Animation assets, and game-owned frame loop
 - **[docs/PYTHON_GENERATION_TUTORIAL.md](docs/PYTHON_GENERATION_TUTORIAL.md)** - Step-by-step Python integration
 - **[docs/MUSASHI_USER_GUIDE.md](docs/MUSASHI_USER_GUIDE.md)** - User guide: test generated code on a virtual m68k CPU (Linux-only)
 - **[docs/MUSASHI_RUNTIME_TESTING.md](docs/MUSASHI_RUNTIME_TESTING.md)** - Technical Musashi runtime integration overview
