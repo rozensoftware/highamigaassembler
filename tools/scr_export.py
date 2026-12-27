@@ -14,6 +14,7 @@ ReleaseSystem.
     python tools/scr_export.py title.scr --validate
     python tools/scr_export.py title.scr --codebehind-only
     python tools/scr_export.py --dispatch --project-root .
+    python tools/scr_export.py --catalog --project-root .
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import argparse
 import os
 import re
 import sys
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Sequence
@@ -1023,6 +1025,134 @@ def _parse_registry_imports(root: Path) -> list[tuple[str, str, str, str]]:
     return entries
 
 
+def _option_value(options: str, name: str) -> Optional[str]:
+    for token in options.split():
+        if token.startswith(name + "="):
+            return token.split("=", 1)[1].strip().strip('"')
+    return None
+
+
+def _normalize_label_part(value: str, fallback: str) -> str:
+    value = re.sub(r"[^A-Za-z0-9_]+", "_", value)
+    value = re.sub(r"_+", "_", value).strip("_")
+    if not value:
+        value = fallback
+    if value[0].isdigit():
+        value = "_" + value
+    return value
+
+
+def atlas_frame_label(name: str, prefix: str) -> str:
+    """Match `tools/texturepacker_atlas_importer._safe_label`."""
+    candidate = name.replace("\\", "/")
+    candidate = re.sub(r"\.[^./]+$", "", candidate)
+    return f"{_normalize_label_part(prefix, 'atlas')}_{_normalize_label_part(candidate, 'sprite')}"
+
+
+def _sprite_allowed(name: str, sprites_opt: Optional[str]) -> bool:
+    if not sprites_opt:
+        return True
+    allowed = {part.strip() for part in re.split(r"[,+]", sprites_opt) if part.strip()}
+    if not allowed:
+        return True
+    return name in allowed or Path(name).stem in allowed
+
+
+def list_atlas_sprite_names(xml_path: Path) -> list[str]:
+    """Return TexturePacker sprite names, skipping empty, zero-size, and duplicates."""
+    if not xml_path.is_file():
+        return []
+    try:
+        root = ET.parse(xml_path).getroot()
+    except (ET.ParseError, OSError):
+        return []
+    names: list[str] = []
+    seen: set[str] = set()
+    for elem in root.findall("sprite"):
+        name = (elem.get("n") or "").strip()
+        if not name or name in seen:
+            continue
+        try:
+            width = int(elem.get("w") or 0)
+            height = int(elem.get("h") or 0)
+        except ValueError:
+            continue
+        if width <= 0 or height <= 0:
+            continue
+        seen.add(name)
+        names.append(name)
+    return names
+
+
+def list_catalog_prefabs(project_root: Path) -> list[str]:
+    """Return unique prefab labels from linked bob and atlas imports."""
+    labels: list[str] = []
+    seen: set[str] = set()
+    root = Path(project_root)
+    for kind, rel, label, options in _parse_registry_imports(root):
+        if kind == "bob":
+            if label not in seen:
+                labels.append(label)
+                seen.add(label)
+            continue
+        if kind != "atlas":
+            continue
+        xml_path = (root / rel).resolve()
+        sprites_opt = _option_value(options, "sprites")
+        for sprite_name in list_atlas_sprite_names(xml_path):
+            if not _sprite_allowed(sprite_name, sprites_opt):
+                continue
+            frame_label = atlas_frame_label(sprite_name, label)
+            if frame_label not in seen:
+                labels.append(frame_label)
+                seen.add(frame_label)
+    return labels
+
+
+def export_bob_catalog(project_root: Path) -> str:
+    """Return generated HAS that registers linked BOB prefabs by name."""
+    prefabs = list_catalog_prefabs(project_root)
+    lines = [
+        "// Generated BOB prefab catalog. Do not edit; regenerate with has-scr-export --catalog.",
+        "// Binds #import bob labels and atlas frame labels to their descriptors.",
+        "",
+        "#pragma lockreg(a5);",
+        "",
+        "extern func BobRegisterPrefab(name: ptr, descriptor: int) -> int;",
+        "",
+    ]
+    for label in prefabs:
+        lines.append(f"extern var {label}: int;")
+    if prefabs:
+        lines.append("")
+    lines.extend(
+        [
+            "public BobCatalogRegister;",
+            "",
+            "code bob_catalog:",
+            "    proc BobCatalogRegister() -> int {",
+        ]
+    )
+    if not prefabs:
+        lines.append("        return 0;")
+    else:
+        for label in prefabs:
+            lines.append(f'        if (BobRegisterPrefab("{label}", &{label}) < 0) {{')
+            lines.append("            return -1;")
+            lines.append("        }")
+        lines.append("        return 0;")
+    lines.extend(["    }", ""])
+    return "\n".join(lines)
+
+
+def write_bob_catalog(project_root: Path, output_path: Path) -> Path:
+    """Write `bob_catalog.has` for a project."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(export_bob_catalog(project_root), encoding="utf-8")
+    return output_path
+
+
 def _option_flag(options: str, name: str, default: bool) -> bool:
     for token in options.split():
         if token == name:
@@ -1162,7 +1292,9 @@ def export_has(doc: ScreenDoc, output_path: Path) -> str:
                 "extern func LoadPalette(palette: ptr, count: int) -> int;",
                 "extern func CreateBob(descriptor_ptr: int, save_background: int) -> int;",
                 "extern func PasteBob(handle: int, x: int, y: int, mode: int) -> void;",
-                "extern func DestroyBob(handle: int) -> void;",
+                "extern func BobCatalogRegister() -> int;",
+                "extern func BobRegister(name: ptr, handle: int, x: int, y: int, visible: int, priority: int, opaque: int) -> int;",
+                "extern func BobMgrReset() -> int;",
             ]
         )
         if doc.double_buffer:
@@ -1238,12 +1370,24 @@ def export_has(doc: ScreenDoc, output_path: Path) -> str:
             first = doc.bob_instances[0]
             palette = prefab_palette_label(doc, first)
             lines.append(f"        call LoadPalette(&{palette}, {doc.color_count});")
+        lines.extend(
+            [
+                "        if (BobCatalogRegister() < 0) {",
+                "            return -1;",
+                "        }",
+            ]
+        )
         for instance in doc.bob_instances:
             handle = doc.bob_handle(instance)
+            visible = 1 if instance.visible else 0
+            opaque = 1 if instance.opaque else 0
             lines.extend(
                 [
                     f"        {handle} = CreateBob(&{instance.prefab}, 0);",
                     f"        if ({handle} == -1) {{",
+                    "            return -1;",
+                    "        }",
+                    f'        if (BobRegister("{instance.name}", {handle}, {instance.x}, {instance.y}, {visible}, {instance.priority}, {opaque}) < 0) {{',
                     "            return -1;",
                     "        }",
                 ]
@@ -1265,9 +1409,9 @@ def export_has(doc: ScreenDoc, output_path: Path) -> str:
         ]
     )
     if doc.has_bobs:
+        lines.append("        call BobMgrReset();")
         for instance in doc.bob_instances:
             handle = doc.bob_handle(instance)
-            lines.append(f"        call DestroyBob({handle});")
             lines.append(f"        {handle} = 0;")
     lines.extend(["        return 0;", "    }", ""])
     return "\n".join(lines)
@@ -1313,15 +1457,35 @@ def _parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         help="write screen_dispatch.has and screen_ids.has for a project",
     )
     parser.add_argument(
+        "--catalog",
+        action="store_true",
+        help="write bob_catalog.has from linked bob and atlas prefabs",
+    )
+    parser.add_argument(
         "--project-root",
         default=".",
-        help="project root for --dispatch (default: current directory)",
+        help="project root for --dispatch or --catalog (default: current directory)",
     )
     return parser.parse_args(argv)
 
 
 def main(argv: Optional[list[str]] = None) -> int:
     args = _parse_args(argv)
+    if args.catalog:
+        root = Path(args.project_root)
+        output = (
+            Path(args.output)
+            if args.output
+            else root / "build" / "screens" / "bob_catalog.has"
+        )
+        try:
+            write_bob_catalog(root, output)
+        except ScrError as extra:
+            print(f"{root}: {extra}", file=sys.stderr)
+            return 1
+        print(output)
+        return 0
+
     if args.dispatch:
         root = Path(args.project_root)
         output = (

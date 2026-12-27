@@ -6,6 +6,17 @@ All notable changes to the HAS (High Assembler) project will be documented in th
 
 ### Added
 
+- **HAS string literals in expressions**: `"player"` evaluates to a pointer to
+  an interned NUL-terminated string, so calls such as `BobFind("player")`
+  compile. Data-section strings are unchanged.
+
+- **Named BOB manager**: `runtime/bob_manager.has` maps a unique instance name
+  to a runtime id. `BobFind`, `BobMove`, `BobInstantiate`, `BobDestroy`, and
+  `BobDrawVisible` sit above `CreateBob` / `PasteBob` / `DestroyBob`. Format 3
+  show registers placed names; release calls `BobMgrReset()`. The stock
+  Makefile generates `bob_catalog.has` from linked bob and atlas prefabs.
+  Screen editor BOB properties make **Name** editable and unique.
+
 - **RozGEfAC Project Properties**: File → Project Properties sets the open
   project's main HAS file and linked libraries after the project is created.
   Saving writes `*.rozproj` and regenerates `rozgefac.mk`. Preferences still

@@ -382,6 +382,12 @@ class Number:
 
 
 @dataclass
+class StringLiteral:
+    """NUL-terminated string constant. Evaluates to a pointer to interned data."""
+    value: str
+
+
+@dataclass
 class VarRef:
     name: str
 

@@ -172,6 +172,7 @@ expr_stmt: expr ";"
     | postfix "->" CNAME -> ptr_member_access
     | atom
 ?atom: NUMBER        -> number
+     | STRING        -> string_literal
      | "GetReg" "(" STRING ")" -> getreg
      | "SetReg" "(" STRING "," expr ")" -> setreg
      | CNAME "(" [arglist] ")" -> call
@@ -1278,6 +1279,18 @@ class ASTBuilder(Transformer):
         tok = items[0]
         value = self._parse_number(str(tok))
         return ast.Number(value=value)
+
+    def string_literal(self, items):
+        raw = self._val(items[0])
+        try:
+            import ast as py_ast
+
+            value = py_ast.literal_eval(raw)
+        except (SyntaxError, ValueError):
+            value = raw[1:-1] if len(raw) >= 2 and raw[0] == '"' else raw
+        if not isinstance(value, str):
+            value = str(value)
+        return ast.StringLiteral(value=value)
 
     def var(self, items):
         return ast.VarRef(name=self._val(items[0]))

@@ -193,7 +193,7 @@ class MacroExpander:
             expr.base = self.substitute_in_expr(expr.base, substitutions)
             return expr
 
-        if isinstance(expr, (ast.Number, ast.PreIncr, ast.PreDecr, ast.PostIncr, ast.PostDecr)):
+        if isinstance(expr, (ast.Number, ast.StringLiteral, ast.PreIncr, ast.PreDecr, ast.PostIncr, ast.PostDecr)):
             return expr
 
         return expr

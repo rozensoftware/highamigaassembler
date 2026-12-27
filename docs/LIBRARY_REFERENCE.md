@@ -20,6 +20,7 @@ Libraries with dedicated documentation are listed first; libraries documented he
 | `math.s`          | Q16.16 fixed-point arithmetic             | [Q16_AUTOMATIC_CONVERSION.md](Q16_AUTOMATIC_CONVERSION.md) + this file |
 | `sprite.s`        | Hardware DMA sprites (8 slots)            | [SPRITE_TOOLS_OVERVIEW.md](SPRITE_TOOLS_OVERVIEW.md) + this file |
 | `bob.s`           | Blitter Objects (software sprites)        | this file                                            |
+| `runtime/bob_manager.has` | Named BOB ids, find/move/spawn/draw | this file                                            |
 | `textbob.s`       | Bake font text into BOB handles           | this file (Text BOBs)                                |
 | `tilemap.s`       | Opaque + colour-0 cookie-cut tile blit for `#import` tilesets/maps | this file + [DEVELOPERS_GUIDE.md](DEVELOPERS_GUIDE.md#guide-multi-layer-tiled-maps) |
 | `collision.s`     | Pixel-accurate BOB↔tile and BOB↔BOB collision (blitter A&B + `BLTZERO`) | this file + [DEVELOPERS_GUIDE.md](DEVELOPERS_GUIDE.md#guide-pixel-collision) |
@@ -1025,6 +1026,37 @@ while (1) {
     call PasteBob(bob, px, py, 1);       // draw
 }
 ```
+
+---
+
+## bob_manager.has — Named BOB manager
+
+[`runtime/bob_manager.has`](../runtime/bob_manager.has) sits above `CreateBob`,
+`PasteBob`, and `DestroyBob`. It maps a unique instance name to a runtime id.
+Ids are small integers; `0` and `-1` mean none. Live slots are capped at 32.
+Call `HeapInit()` once after `TakeSystem()` before creating BOBs. String names
+are NUL-terminated pointers; HAS string literals such as `"player"` work as
+those pointers.
+
+| Call | Result |
+|------|--------|
+| `BobMgrReset()` | Destroy every managed BOB and clear names, prefabs, and ids |
+| `BobRegisterPrefab(name, descriptor)` | Bind a prefab name to an imported descriptor |
+| `BobRegister(name, handle, x, y, visible, priority, opaque)` | Adopt a BOB already created by screen show; returns id or `-1` |
+| `BobFind(name)` | Return the id, or `-1` |
+| `BobHandle(id)` | Raw `CreateBob` handle |
+| `BobMove(id, x, y)` | Store position only |
+| `BobGetX(id)` / `BobGetY(id)` / `BobSetVisible(id, visible)` | Read position or change visibility |
+| `BobInstantiate(prefab_name, x, y)` | Spawn from a prefab name with a unique instance name |
+| `BobInstantiateAs(prefab_name, instance_name, x, y)` | Spawn with the caller's instance name |
+| `BobDestroy(id)` | Destroy a spawned or registered BOB and free the slot |
+| `BobDrawVisible()` | Paste visible managed BOBs, lowest priority first |
+
+Generated `bob_catalog.has` exports `BobCatalogRegister()`, which calls
+`BobRegisterPrefab` for each linked `#import bob` label and atlas frame.
+Manual projects can call `BobRegisterPrefab("player", &player)` themselves.
+Format 3 screen show registers placed names; `scr_<name>_release` calls
+`BobMgrReset()`. See [SCREEN_FILE.md](SCREEN_FILE.md).
 
 ---
 

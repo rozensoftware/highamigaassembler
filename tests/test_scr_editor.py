@@ -289,6 +289,9 @@ def test_stock_makefile_exports_asset_screens():
     )
     assert "SCREEN_BOB_OBJ" in makefile
     assert "bob.o" in makefile
+    assert "bob_manager" in makefile
+    assert "bob_catalog" in makefile
+    assert "--catalog" in makefile
     screen_main = (ROOT / "rozgefac" / "templates" / "screen_main.has.template").read_text(
         encoding="utf-8"
     )
@@ -346,6 +349,61 @@ def test_place_move_delete_bob_on_screen(qapp, tmp_path: Path):
         assert doc.double_buffer is False
         assert doc.bob_instances[0].x == 12
         assert doc.bob_instances[0].y == 18
+    finally:
+        window.close()
+
+
+def test_bob_properties_rename_is_unique(qapp, tmp_path: Path):
+    from PIL import Image
+
+    from rozgefac.app import AppCore
+    from rozgefac.plugins.builtin_scr_editor.editor import ScrEditor
+    from rozgefac.services.bob_prefabs import BobPrefab
+    from rozgefac.ui.bob_properties_dialog import BobPropertiesDialog
+
+    Image.new("RGBA", (16, 16), (200, 40, 40, 255)).save(tmp_path / "player.png")
+    scr = tmp_path / "room.scr"
+    scr.write_text(
+        "SCREEN room\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR $024\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "rozgefac_assets.has").write_text(
+        '#import bob "player.png" as player planes=5;\n',
+        encoding="utf-8",
+    )
+
+    core = AppCore()
+    window = core.bootstrap(qapp)
+    try:
+        core.open_project_dir(tmp_path)
+        window.open_document(str(scr))
+        editor = window._tabs.currentWidget()
+        assert isinstance(editor, ScrEditor)
+        prefab = BobPrefab(
+            kind="bob",
+            label="player",
+            source_path="player.png",
+            planes=5,
+            palette_label="player_palette",
+        )
+        first = editor.place_prefab(prefab, 10, 10)
+        second = editor.place_prefab(prefab, 40, 10)
+        assert first is not None and second is not None
+        dialog = BobPropertiesDialog(first, editor, taken_names=[first.name, second.name])
+        dialog._name.setText("")
+        assert dialog.name_error()
+        dialog._name.setText("bad name")
+        assert dialog.name_error()
+        dialog._name.setText(second.name)
+        assert dialog.name_error()
+        dialog._name.setText("hero")
+        assert dialog.name_error() is None
+        first.name = "hero"
+        editor._selected_bob = "hero"
+        assert editor.save()
+        doc = load_scr(scr)
+        names = [bob.name for bob in doc.bob_instances]
+        assert names == ["hero", "player_2"]
     finally:
         window.close()
 

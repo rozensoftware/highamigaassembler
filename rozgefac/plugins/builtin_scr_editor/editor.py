@@ -813,7 +813,8 @@ class ScrEditor(QWidget):
         bob = self._bob_by_name(target) if target else None
         if bob is None:
             return
-        dialog = BobPropertiesDialog(bob, self)
+        taken = [item.name for item in self._bobs]
+        dialog = BobPropertiesDialog(bob, self, taken_names=taken)
         dialog._x.setRange(0, max(0, self._canvas._width - 1))
         dialog._y.setRange(0, max(0, self._canvas._height - 1))
         if dialog.exec() != BobPropertiesDialog.DialogCode.Accepted:
@@ -823,9 +824,11 @@ class ScrEditor(QWidget):
             self.delete_selected_bob()
             return
         values = dialog.values()
+        bob.name = values["name"]
         bob.visible = values["visible"]
         bob.priority = values["priority"]
         bob.opaque = values["opaque"]
+        self._selected_bob = bob.name
         self._hydrate_bob(bob)
         bob.x, bob.y = self._clamp_bob(bob, values["x"], values["y"])
         self._rebuild_preview()

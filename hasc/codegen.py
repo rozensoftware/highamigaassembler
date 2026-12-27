@@ -81,6 +81,9 @@ class CodeGen:
         self._inline_is_void = True
         # Filled at start of gen(): inline procs whose labeled body can be skipped.
         self._omit_inline_outlines = set()
+        # Interned expression string literals: value -> assembly label.
+        self._string_literals: dict[str, str] = {}
+        self._string_literal_seq = 0
 
     def _fail(self, message: str):
         """Abort codegen with a clear, user-facing error."""
@@ -269,6 +272,8 @@ class CodeGen:
         """Short, user-recognisable rendering of an operand for diagnostics."""
         if isinstance(expr, ast.Number):
             return str(expr.value)
+        if isinstance(expr, ast.StringLiteral):
+            return f'"{expr.value}"'
         if isinstance(expr, ast.VarRef):
             return expr.name
         if isinstance(expr, ast.ArrayAccess):
@@ -1422,6 +1427,8 @@ class CodeGen:
 
         if isinstance(expr, ast.Number):
             return [f"    move.l #{expr.value},{reg_left}"]
+        if isinstance(expr, ast.StringLiteral):
+            return self._emit_string_literal(expr.value, reg_left)
         if isinstance(expr, ast.MemberAccess):
             # Read struct member: var.field, arr[idx].field, or (*ptr).field
             code = []
@@ -2847,6 +2854,49 @@ class CodeGen:
             return code
         self._fail(f"Unsupported expression: {expr}")
 
+    def _intern_string_literal(self, value: str) -> str:
+        """Return the assembly label for one interned NUL-terminated string."""
+        label = self._string_literals.get(value)
+        if label is None:
+            label = f"__has_str_{self._string_literal_seq}"
+            self._string_literal_seq += 1
+            self._string_literals[value] = label
+        return label
+
+    def _emit_string_literal(self, value: str, reg_left: str) -> list[str]:
+        """Load the address of an interned string literal into reg_left."""
+        label = self._intern_string_literal(value)
+        if str(reg_left).startswith("a"):
+            return [f"    lea {label},{reg_left}"]
+        return [f"    lea {label},a0", f"    move.l a0,{reg_left}"]
+
+    def _string_literal_bytes(self, value: str) -> bytes:
+        try:
+            return value.encode("latin-1")
+        except UnicodeEncodeError:
+            return value.encode("utf-8")
+
+    def _emit_string_literal_pool(self) -> None:
+        """Emit interned string literals in fast RAM after the code sections."""
+        if not self._string_literals:
+            return
+        self.emit("")
+        self.emit("    SECTION __has_strings,data")
+        self.emit("    cnop 0,2")
+        for value, label in self._string_literals.items():
+            raw = self._string_literal_bytes(value) + b"\x00"
+            self.emit(f"{label}:")
+            # Emit as bytes so quotes and escapes in the source cannot break vasm.
+            chunk = []
+            for byte in raw:
+                chunk.append(str(byte))
+                if len(chunk) == 16:
+                    self.emit("    dc.b " + ",".join(chunk))
+                    chunk = []
+            if chunk:
+                self.emit("    dc.b " + ",".join(chunk))
+            self.emit("    even")
+
     def _is_simple_call_arg(self, expr) -> bool:
         """True if evaluating expr touches only its own destination register (a
         plain literal, variable reference, or any compile-time-constant
@@ -2854,7 +2904,7 @@ class CodeGen:
         the classification _emit_push_arg already uses to skip a temp register
         for stack args, extended to anything _fold_constant can resolve."""
         expr = self._normalize_expr(expr)
-        if isinstance(expr, (ast.Number, ast.VarRef)):
+        if isinstance(expr, (ast.Number, ast.VarRef, ast.StringLiteral)):
             return True
         is_const, _ = self._fold_constant(expr)
         return is_const
@@ -2887,6 +2937,11 @@ class CodeGen:
         if isinstance(arg, ast.Number):
             # Immediate can go straight to the stack slot.
             lines.append(f"{indent}move.l #{arg.value},-(a7)")
+            return lines
+
+        if isinstance(arg, ast.StringLiteral):
+            label = self._intern_string_literal(arg.value)
+            lines.append(f"{indent}move.l #{label},-(a7)")
             return lines
 
         if isinstance(arg, ast.VarRef):
@@ -5342,6 +5397,7 @@ class CodeGen:
                         self._end_proc_regs(it.name)
 
         self._emit_interrupt_support()
+        self._emit_string_literal_pool()
         self._emit_asset_includes()
 
         optimized_lines = peepholeopt.peephole_optimize(self.lines, self.target)

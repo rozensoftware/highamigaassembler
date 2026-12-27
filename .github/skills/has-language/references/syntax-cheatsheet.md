@@ -10,7 +10,7 @@ All forms below were verified against the `GRAMMAR` string in `hasc/parser.py` a
 |---|---|---|
 | Comment | `// text` | `//` only. No `/* */`, no `;` comments. |
 | Number | `123`, `0xFF`, `$FF`, `%1011`, `2.5` | `$`/`%` are Amiga-style hex/binary. `N.N` floats become Q16.16. |
-| String | `"text"` | |
+| String | `"text"` | In data: bytes. In an expression: pointer to an interned NUL-terminated copy. |
 | Terminator | `;` | Required on statements, `const`, directives, `extern`, `public`. |
 
 ## Top Level (`start`, `item`)
@@ -179,6 +179,7 @@ Precedence, loosest to tightest: `||` -> `&&` -> comparison (`== != < <= > >=`) 
 Unary: `-` negate, `~` bitwise NOT, `!` logical NOT, `&` address-of, `*` dereference,
 `++`/`--` prefix and postfix.
 Bitwise binary: `&`, `|`, `^`.
+String literals in expressions: `"player"` is a pointer to interned data.
 Register access: `GetReg("d0")`, `SetReg("d0", expr)`.
 
 68000-only limitation: compile-time constant operands of `*`, `/`, `%` must fit signed 16-bit.

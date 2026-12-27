@@ -17,9 +17,11 @@ from tools.scr_export import (
     dump_scr,
     empty_map,
     ensure_codebehind,
+    export_bob_catalog,
     export_has,
     load_scr,
     parse_scr_text,
+    write_bob_catalog,
     write_dispatch,
     write_has,
 )
@@ -27,6 +29,7 @@ from tools.scr_export import (
 ROOT = Path(__file__).resolve().parents[1]
 SCREENS = ROOT / "examples" / "screens"
 RUNTIME = ROOT / "runtime" / "screen_runtime.has"
+BOB_MANAGER = ROOT / "runtime" / "bob_manager.has"
 VASM = shutil.which("vasmm68k_mot")
 VLINK = shutil.which("vlink")
 
@@ -340,7 +343,11 @@ def test_format3_bob_export_creates_and_pastes(tmp_path):
     assert "call PasteBob(scr_mine_room_bob_player, 40, 80, 1);" in text
     assert "call SwapScreen();" in text
     assert "public scr_mine_room_release;" in text
-    assert "call DestroyBob(scr_mine_room_bob_player);" in text
+    assert 'BobRegister("player", scr_mine_room_bob_player, 40, 80, 1, 10, 0)' in text
+    assert "BobCatalogRegister()" in text
+    assert "call BobMgrReset();" in text
+    assert "call DestroyBob(scr_mine_room_bob_player);" not in text
+    assert "public scr_mine_room_bob_player;" in text
     assert "HeapInit" not in text
     assert "while" not in text
 
@@ -404,7 +411,18 @@ def test_format3_bob_export_compiles_on_both_cpus(tmp_path, cpu):
     path = _write_scr(tmp_path / "mine_room.scr", _bob_body())
     write_has(load_scr(path), tmp_path / "mine_room.has")
     write_has(load_scr(SCREENS / "color_lores.scr"), tmp_path / "color_lores.has")
-    for src in (RUNTIME, tmp_path / "mine_room.has", tmp_path / "color_lores.has"):
+    (tmp_path / "rozgefac_assets.has").write_text(
+        '#import bob "player.png" as player planes=5;\n',
+        encoding="utf-8",
+    )
+    write_bob_catalog(tmp_path, tmp_path / "bob_catalog.has")
+    for src in (
+        RUNTIME,
+        BOB_MANAGER,
+        tmp_path / "bob_catalog.has",
+        tmp_path / "mine_room.has",
+        tmp_path / "color_lores.has",
+    ):
         _compile_has(src, tmp_path, cpu)
 
 
@@ -556,3 +574,69 @@ def test_empty_screen_project_compiles_on_both_cpus(tmp_path, cpu):
         tmp_path / "main.has",
     ):
         _compile_has(src, tmp_path, cpu)
+
+
+def test_bob_catalog_registers_bob_and_atlas_frames(tmp_path):
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "player.png").write_bytes(b"")
+    (assets / "walk.xml").write_text(
+        "<TextureAtlas imagePath='walk.png'>"
+        "<sprite n='frame_0.png' x='0' y='0' w='16' h='8'/>"
+        "<sprite n='skip.png' x='0' y='0' w='16' h='8'/>"
+        "</TextureAtlas>\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "rozgefac_assets.has").write_text(
+        '#import bob "assets/player.png" as player planes=5;\n'
+        '#import atlas "assets/walk.xml" as walk sprites=frame_0;\n',
+        encoding="utf-8",
+    )
+    text = export_bob_catalog(tmp_path)
+    assert 'BobRegisterPrefab("player", &player)' in text
+    assert 'BobRegisterPrefab("walk_frame_0", &walk_frame_0)' in text
+    assert "walk_skip" not in text
+    empty = export_bob_catalog(tmp_path / "missing")
+    assert "return 0;" in empty
+    assert "BobRegisterPrefab" not in empty.split("proc BobCatalogRegister", 1)[1]
+
+
+@pytest.mark.parametrize("cpu", ["68000", "68020"])
+def test_bob_manager_and_name_api_compile_on_both_cpus(tmp_path, cpu):
+    probe = tmp_path / "bob_mgr_probe.has"
+    probe.write_text(
+        "\n".join(
+            [
+                "#pragma lockreg(a5);",
+                "extern func BobMgrReset() -> int;",
+                "extern func BobRegisterPrefab(name: ptr, descriptor: int) -> int;",
+                "extern func BobFind(name: ptr) -> int;",
+                "extern func BobMove(id: int, x: int, y: int) -> int;",
+                "extern func BobInstantiate(prefab_name: ptr, x: int, y: int) -> int;",
+                "extern func BobInstantiateAs(prefab_name: ptr, instance_name: ptr, x: int, y: int) -> int;",
+                "extern func BobDestroy(id: int) -> int;",
+                "extern func BobDrawVisible() -> int;",
+                "extern var player: int;",
+                "code probe:",
+                "    proc main() -> int {",
+                "        var id: int;",
+                "        call BobRegisterPrefab(\"player\", &player);",
+                "        id = BobFind(\"player\");",
+                "        call BobMove(id, 12, 20);",
+                "        id = BobInstantiate(\"player\", 8, 8);",
+                "        id = BobInstantiateAs(\"player\", \"hero\", 16, 16);",
+                "        call BobDrawVisible();",
+                "        call BobDestroy(id);",
+                "        call BobMgrReset();",
+                "        return 0;",
+                "    }",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    _compile_has(BOB_MANAGER, tmp_path, cpu)
+    _compile_has(probe, tmp_path, cpu)
+    (tmp_path / "rozgefac_assets.has").write_text("// empty\n", encoding="utf-8")
+    write_bob_catalog(tmp_path, tmp_path / "bob_catalog.has")
+    _compile_has(tmp_path / "bob_catalog.has", tmp_path, cpu)

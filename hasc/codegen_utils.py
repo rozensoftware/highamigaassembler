@@ -80,6 +80,8 @@ def normalize_expr(expr):
         return ast.Call(name=expr.name, args=[normalize_expr(arg) for arg in expr.args])
     if isinstance(expr, ast.GetReg):
         return expr
+    if isinstance(expr, ast.StringLiteral):
+        return expr
     if isinstance(expr, ast.SetReg):
         return ast.SetReg(register=expr.register, value=normalize_expr(expr.value))
     if isinstance(expr, ast.PreIncr):

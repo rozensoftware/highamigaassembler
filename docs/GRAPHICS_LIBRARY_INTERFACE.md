@@ -434,7 +434,7 @@ code main:
 
 ## Working with Strings
 
-Currently, HAS doesn't have string literal support in expressions. To pass strings to Print/Text, use assembly blocks:
+HAS string literals in expressions evaluate to a pointer to interned NUL-terminated data, so `Text` can take `"Welcome"` directly. Assembly blocks remain valid:
 
 ```has
 code main:

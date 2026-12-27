@@ -11,12 +11,15 @@ Format 3 places BOB instances and records whether init paints both chip buffers.
 .venv/bin/python3 tools/scr_export.py path/to/screen.scr --validate
 .venv/bin/python3 tools/scr_export.py path/to/screen.scr --codebehind-only
 .venv/bin/python3 tools/scr_export.py --dispatch --project-root .
+.venv/bin/python3 tools/scr_export.py --catalog --project-root .
 ```
 
 The default output is `<scr-dir>/build/screens/<name>.has`. Pass `-o` to choose
 another path. The installed console script is `has-scr-export`. `--codebehind-only`
 writes the companion `<name>.has` only when that file is missing. `--dispatch`
 writes `build/screens/screen_dispatch.has` and `build/screens/screen_ids.has`.
+`--catalog` writes `build/screens/bob_catalog.has` from linked bob and atlas
+prefabs.
 
 RozGEfAC opens `.scr` files in the Screen editor: pick the mode and background,
 load a 16 or 32 pixel tileset, paint the maze, and place BOBs from the **BOBs**
@@ -27,7 +30,7 @@ optional lores tileset. A tileset writes a format 2 maze with every cell empty.
 Creating a screen also writes `assets/<name>.has` when that companion does not
 already exist. The **BOBs** dock lists linked `#import bob` assets and atlas
 frames. Drag a prefab onto the screen, or click the prefab and then click the
-canvas. Click a placed BOB to edit Visible, Priority, and Opaque.
+canvas. Click a placed BOB to edit Name, Visible, Priority, and Opaque.
 
 ## Format 1
 
@@ -117,7 +120,8 @@ present they follow the format 2 lores maze rules. `BOB` records come before
   allocate both chip buffers. `yes` pastes visible BOBs into both buffers at
   init. `no` paints the current buffer only.
 - Each `BOB` line names one instance. The instance name is a HAS identifier and
-  must be unique on that screen.
+  must be unique on that screen. The Screen editor properties dialog can rename
+  that instance.
 - `PREFAB` is the `#import bob` label, or the atlas frame label
   (`<atlas>_<frame>`).
 - `FROM` is a PNG/IFF path for a bob, or a TexturePacker XML path when `FRAME`
@@ -134,13 +138,45 @@ buffering off, writes format 3.
 
 The generated show HAS declares `extern` prefab and palette labels already
 imported by `main.has` through `rozgefac_assets.has`. It publishes handles such
-as `scr_mine_room_bob_player`. `scr_<name>_show` paints the backdrop, creates
-every instance with `CreateBob`, and pastes the visible ones.
-`scr_<name>_release` destroys those handles. The dispatcher calls companion
-`destroy` first, then `release`. Companion `init` still returns
+as `scr_mine_room_bob_player`. `scr_<name>_show` paints the backdrop, registers
+linked prefabs with `BobCatalogRegister`, creates every instance with
+`CreateBob`, registers each placed name with `BobRegister`, and pastes the
+visible ones. `scr_<name>_release` calls `BobMgrReset()` so spawned and placed
+BOBs leave with the screen, then zeros the published handles. The dispatcher
+calls companion `destroy` first, then `release`. Companion `init` still returns
 `scr_<name>_show()`. Call `HeapInit()` once after `TakeSystem()` and before
 `ScreenStart()`. A new-project `main.has` already does that. The stock Makefile
-links `bob.s` when any `.scr` contains a `BOB` line.
+links `bob.s`, `runtime/bob_manager.has`, and generated `bob_catalog.has` when
+any `.scr` contains a `BOB` line.
+
+Companion `action` can move a named BOB without keeping the raw handle:
+
+```has
+extern func BobFind(name: ptr) -> int;
+extern func BobMove(id: int, x: int, y: int) -> int;
+extern func BobDrawVisible() -> int;
+extern func BobInstantiate(prefab_name: ptr, x: int, y: int) -> int;
+extern func SwapScreen() -> int;
+
+proc scr_mine_room_action() -> int
+{
+    var id: int;
+
+    id = BobFind("player");
+    if (id >= 0) {
+        call BobMove(id, 48, 80);
+    }
+    // Redraw the backdrop here, then paste managed BOBs.
+    call BobDrawVisible();
+    call SwapScreen();
+    return 0;
+}
+```
+
+`BobMove` stores x/y only. Stock `main.has` still does not swap; moving BOBs
+stay an `action` job. Placed BOBs keep the init stamp so a screen with no
+movement code still shows them. `BobInstantiate("enemy", x, y)` spawns from a
+prefab name and assigns a unique instance name such as `enemy` or `enemy_2`.
 
 ## Code-behind
 
@@ -189,7 +225,7 @@ code scr_mine_room_code:
 `init` starts by applying the values from the `.scr` file, including format 3
 BOB create and paste inside `scr_<name>_show()`. Add extra sprites, map state,
 or other setup after that call. Companion `destroy` starts empty; generated
-`scr_<name>_release` frees the `.scr` BOB handles. The three companion procs
+`scr_<name>_release` resets the BOB manager. The three companion procs
 stay in the file even when the bodies are still stubs.
 
 A root `.scr` companion includes `build/screens/screen_ids.has`. HAS constants
@@ -275,15 +311,16 @@ The stock Makefile exports every `*.scr` and `assets/*.scr`, writes a missing
 companion `<name>.has`, generates `screen_dispatch.has`, compiles the generated
 HAS, companions, `screen_main.has`, the dispatcher, and `screen_runtime.has`
 from the HAS root, and links those objects with `main`. `rozgefac.mk` supplies
-`SCR_EXPORT` and `SCREEN_RUNTIME`. The stock Makefile also links `tilemap`
-whenever the project has a `.scr`, because `screen_runtime.has` stamps maze
-cells with `BlitTile`. The stock Makefile also links `bob` when a `.scr` places
-a BOB. Check `tilemap` in the New Project library list when you plan to paint a
+`SCR_EXPORT`, `SCREEN_RUNTIME`, and `BOB_MANAGER`. The stock Makefile also links
+`tilemap` whenever the project has a `.scr`, because `screen_runtime.has` stamps
+maze cells with `BlitTile`. The stock Makefile also links `bob`, compiles
+`bob_manager.has`, and generates `bob_catalog.has` when a `.scr` places a BOB.
+Check `tilemap` in the New Project library list when you plan to paint a
 format 2 maze, and check `bob` when you place BOBs if that Makefile does not
 add `bob.o` itself. Existing projects keep their own Makefile; add the same
-export, companion, dispatch, compile, and link rules if that Makefile still
-builds only `MAIN_HAS` or only generated screen HAS. Existing `main.has` files
-need one `HeapInit()` after `TakeSystem()`. Keep screen file stems unique
+export, companion, dispatch, catalog, compile, and link rules if that Makefile
+still builds only `MAIN_HAS` or only generated screen HAS. Existing `main.has`
+files need one `HeapInit()` after `TakeSystem()`. Keep screen file stems unique
 across the project root and `assets/`. The Makefile compiles the companion HAS
 that sits next to each `.scr`; the generated dispatcher uses the `SCREEN` name
 for `scr_<name>_init/action/destroy` and `SCR_ID_<name>`, then

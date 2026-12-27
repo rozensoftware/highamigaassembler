@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterable
+
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -9,23 +12,29 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFormLayout,
     QLabel,
+    QLineEdit,
+    QMessageBox,
     QPushButton,
     QSpinBox,
     QVBoxLayout,
 )
 
+_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
 
 class BobPropertiesDialog(QDialog):
-    """Edit visible / priority / opaque for one BobInstance."""
+    """Edit name / visible / priority / opaque for one BobInstance."""
 
-    def __init__(self, instance, parent=None) -> None:
+    def __init__(self, instance, parent=None, taken_names: Iterable[str] | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle(f"BOB {instance.name}")
         self._deleted = False
+        self._original_name = str(instance.name)
+        self._taken = {str(name) for name in (taken_names or ()) if str(name) != self._original_name}
 
         layout = QVBoxLayout(self)
         form = QFormLayout()
-        self._name = QLabel(instance.name)
+        self._name = QLineEdit(instance.name)
         self._prefab = QLabel(instance.prefab)
         self._x = QSpinBox()
         self._x.setRange(0, 639)
@@ -53,6 +62,7 @@ class BobPropertiesDialog(QDialog):
         layout.addLayout(form)
 
         hint = QLabel(
+            "Name is a unique HAS identifier used by BobFind. "
             "Unchecked Visible still creates the BOB at init, but does not paste it. "
             "Higher priority draws on top."
         )
@@ -72,7 +82,27 @@ class BobPropertiesDialog(QDialog):
 
     def _on_delete(self) -> None:
         self._deleted = True
-        self.accept()
+        super().accept()
+
+    def name_error(self) -> str | None:
+        name = self._name.text().strip()
+        if not name:
+            return "Name cannot be empty."
+        if not _NAME_RE.match(name):
+            return "Name must be a HAS identifier."
+        if name in self._taken:
+            return f"Name {name!r} is already used on this screen."
+        return None
+
+    def accept(self) -> None:
+        if self._deleted:
+            super().accept()
+            return
+        error = self.name_error()
+        if error:
+            QMessageBox.warning(self, "BOB name", error)
+            return
+        super().accept()
 
     @property
     def deleted(self) -> bool:
@@ -80,6 +110,7 @@ class BobPropertiesDialog(QDialog):
 
     def values(self) -> dict:
         return {
+            "name": self._name.text().strip(),
             "x": int(self._x.value()),
             "y": int(self._y.value()),
             "visible": self._visible.isChecked(),

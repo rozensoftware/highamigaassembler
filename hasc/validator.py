@@ -1003,6 +1003,9 @@ class Validator:
         """Validate an expression."""
         if isinstance(expr, ast.Number):
             pass  # Numbers are always valid
+
+        elif isinstance(expr, ast.StringLiteral):
+            pass  # String literals evaluate to a pointer
         
         elif isinstance(expr, ast.VarRef):
             # Check if it's a constant, symbol, or undefined
