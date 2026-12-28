@@ -192,7 +192,8 @@ class AddAssetDialog(QDialog):
         if source.is_file() and _is_under_assets(self._root, source):
             self._hint.setText(
                 "File is already under assets/ — Add will register a #import in "
-                "rozgefac_assets.has (no copy; atlas PNG beside it is left as-is).\n"
+                "rozgefac_assets.has (no copy; atlas or tileset PNG beside it is left as-is).\n"
+                "A TexturePacker .xml guesses Kind atlas; choose Kind tileset for a tile sheet.\n"
                 'Ensure main .has has: #include "rozgefac_assets.has";'
             )
             self._overwrite.setEnabled(False)
@@ -200,8 +201,9 @@ class AddAssetDialog(QDialog):
             self._hint.setText(
                 "File is copied into assets/ (if needed) and a #import is written to "
                 "rozgefac_assets.has.\n"
-                "Atlas .xml also copies the companion sheet PNG (imagePath) into assets/ "
-                "(skipped if it is already there).\n"
+                "Atlas or tileset .xml also copies the companion sheet PNG (imagePath) "
+                "into assets/ (skipped if it is already there).\n"
+                "A TexturePacker .xml guesses Kind atlas; choose Kind tileset for a tile sheet.\n"
                 'Ensure main .has has: #include "rozgefac_assets.has";'
             )
             self._overwrite.setEnabled(True)
@@ -381,7 +383,7 @@ class AddAssetDialog(QDialog):
                 )
                 rel = project_relative(self._root, xml_dest)
 
-            if kind == "atlas":
+            if kind in {"atlas", "tileset"} and xml_dest.suffix.lower() == ".xml":
                 opts = parse_options_string(options or "")
                 atlas_png = opts.get("atlas_png")
                 atlas_png_opt = atlas_png if isinstance(atlas_png, str) else None
@@ -411,11 +413,12 @@ class AddAssetDialog(QDialog):
             QMessageBox.critical(self, "Add Asset", str(exc))
             return
 
-        if kind == "atlas" and atlas_png_missing:
+        if kind in {"atlas", "tileset"} and atlas_png_missing:
+            kind_name = "Atlas" if kind == "atlas" else "Tileset"
             QMessageBox.warning(
                 self,
                 "Add Asset",
-                "Atlas XML was added, but the companion PNG was not found beside it "
+                f"{kind_name} XML was added, but the companion PNG was not found beside it "
                 "(TextureAtlas imagePath / atlas_png). Copy the sheet into assets/ "
                 "next to the XML or set atlas_png.",
             )

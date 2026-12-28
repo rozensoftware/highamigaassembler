@@ -105,6 +105,12 @@ class ImportOptionsForm(QWidget):
             "match_palette"
         ):
             return "strict_palette needs match_palette."
+        if self._kind == "tileset" and values.get("palette") and values.get("match_palette"):
+            return "Use either palette or match_palette, not both."
+        if self._kind == "atlas" and values.get("palette") and not values.get(
+            "shared_palette", True
+        ):
+            return "palette needs shared_palette."
         if self._kind == "tilemap" and values.get("layer") and values.get("layers"):
             return "Use either layer or layers, not both."
         return None
@@ -225,6 +231,7 @@ class ImportOptionsForm(QWidget):
         self._add_spin("planes", "planes", minimum=1, maximum=5, value=5)
         self._add_combo("dither", "dither", ["none", "fs"], "none")
         self._add_check("add_word", "add_word (extra blitter word for X shift)")
+        self._add_line("palette", "palette", optional=True)
 
     def _build_sprite(self) -> None:
         note = QLabel("Hardware sprites: 2 planes / 4 colours (fixed).")
@@ -259,6 +266,8 @@ class ImportOptionsForm(QWidget):
         self._add_combo("dither", "dither", ["none", "fs"], "none")
         self._add_line("match_palette", "match_palette", optional=True)
         self._add_check("strict_palette", "strict_palette")
+        self._add_line("palette", "palette", optional=True)
+        self._add_line("atlas_png", "atlas_png", optional=True)
 
     def _build_tilemap(self) -> None:
         self._add_line("layer", "layer", optional=True)
@@ -276,6 +285,7 @@ class ImportOptionsForm(QWidget):
         self._add_check("dedupe", "dedupe")
         self._add_check("restore_original_size", "restore_original_size")
         self._add_line("atlas_png", "atlas_png", optional=True)
+        self._add_line("palette", "palette", optional=True)
         self._add_atlas_sprite_picker()
 
     def _add_atlas_sprite_picker(self) -> None:
@@ -591,13 +601,13 @@ class ImportOptionsForm(QWidget):
     @staticmethod
     def _default_string_for(kind: str) -> str:
         if kind == "bob":
-            return "planes=5"
+            return "planes=5 palette=game"
         if kind == "image":
             return "mode=lores dither=fs"
         if kind == "atlas":
-            return "planes=5 shared_palette"
+            return "planes=5 shared_palette palette=game"
         if kind == "tileset":
-            return "tile_w=16 tile_h=16 planes=5"
+            return "tile_w=16 tile_h=16 planes=5 palette=game"
         if kind == "palette":
             return "colors=32"
         return ""

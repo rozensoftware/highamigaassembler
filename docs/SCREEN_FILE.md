@@ -23,8 +23,10 @@ writes `build/screens/screen_dispatch.has` and `build/screens/screen_ids.has`.
 prefabs.
 
 RozGEfAC opens `.scr` files in the Screen editor. The project screen mode is
-locked. The editor sets the background, loads a 16 or 32 pixel tileset, paints
-the maze, and places BOBs and animations from the **BOBs** dock. Placed animations play on the canvas at 50 Hz while
+locked. The editor sets the background, loads a 16 or 32 pixel PNG/IFF grid or
+TexturePacker XML tileset, paints the maze, and places BOBs and animations
+from the **BOBs** dock. When the tileset `#import` uses `palette=game`, the
+preview quantizes BOB and tile pixels to that shared palette. Placed animations play on the canvas at 50 Hz while
 **Show Animation** is checked. Uncheck it to stop the clips and keep the
 current frame still while editing.
 The editor selects one tile, one placed BOB or animation, or nothing, and
@@ -34,7 +36,7 @@ the tile. Escape clears the selection.
 Double-click a `.scr` in the Project tree to open it.
 Double-click the companion `.has` to open the HAS editor. **Add Asset…** with
 Kind **Screen** configures a new `assets/<name>.scr`: the project screen mode,
-background color register or PNG/IFF, and an optional lores tileset. A tileset writes a format 2 maze with
+background color register or PNG/IFF, and an optional lores PNG/IFF or TexturePacker XML tileset. A tileset writes a format 2 maze with
 every cell empty. Creating a screen also writes `assets/<name>.has` when that
 companion does not already exist. Kind **Animation** writes
 `assets/<name>.anim`. The **BOBs** dock lists linked `#import bob` assets,
@@ -130,6 +132,13 @@ MAP
 ...
 ```
 
+A TexturePacker tile atlas uses the same keys:
+
+```
+TILESET "assets/tiles.xml"
+TILE 16
+```
+
 Format 2 requires `TILESET`, `TILE`, and `MAP` together.
 
 - `MODE` must be `320x256x32`. Tile drawing uses `BlitTile` in mode 0 only.
@@ -138,14 +147,24 @@ Format 2 requires `TILESET`, `TILE`, and `MAP` together.
 - `TILE` is `16` or `32`. The map is exactly `320/TILE` by `256/TILE`
   (20×16 or 10×8).
 - Map cell `0` is empty and leaves the backdrop visible. Cell `1` is tileset
-  tile 0, cell `2` is tile 1, and so on.
-- `TILESET` is a PNG/IFF path relative to the `.scr`. Width and height must be
-  multiples of `TILE`.
+  tile 0, cell `2` is tile 1, and so on. An XML tileset keeps TexturePacker
+  sprite order: cell `1` is the first sprite.
+- `TILESET` is a PNG/IFF path or a TexturePacker `.xml` path relative to the
+  `.scr`. A PNG/IFF width and height must be multiples of `TILE`. An XML
+  tileset needs its companion sheet PNG, uniform `TILE`×`TILE` frames, and no
+  rotation. Add Asset Kind **Screen** copies that companion PNG with the XML.
 - Format 2 rejects hires mode, tile sizes 8 or 64, a missing map, and a map
   whose row or column count does not match the tile size.
 
-The exporter emits `#import palette` plus `#import tileset` with
-`match_palette=`, a word map in `data`, and a call to `ScrShowTiles`.
+A PNG/IFF maze export still emits `#import palette` plus `#import tileset`
+with `match_palette=`, a word map in `data`, and a call to `ScrShowTiles`.
+An unregistered XML tileset is imported locally and `ScrShowTiles` loads
+`<tileset>_palette`. When `rozgefac_assets.has` imports that tileset with
+`palette=<name>`, the generated screen HAS declares `extern` for `<name>` and
+the tileset label, skips a private palette import, and `ScrShowTiles` loads
+`<name>`. Those `palette=` imports must live in the same HAS unit as the BOB
+atlas, normally `rozgefac_assets.has`, because the screen object is compiled
+alone.
 
 ## Format 3
 

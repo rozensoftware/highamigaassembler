@@ -1798,6 +1798,14 @@ def parse(
     text, asset_imports, line_map = _preprocess_source(
         text, root_dir, {}, [], main_path, source_files
     )
+    try:
+        asset_import_mod.finalize_shared_palettes(
+            asset_imports,
+            asset_outdir=asset_outdir,
+            force=force_assets,
+        )
+    except RuntimeError as e:
+        raise SyntaxError(f"Preprocessor error: {e}") from e
     # Targeted preprocessing:
     # Extract `asm { ... }` blocks (preserving their content including newlines)
     # and replace them with a placeholder token that Lark can lex as ASM_BLOCK.

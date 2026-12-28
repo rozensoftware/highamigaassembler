@@ -489,6 +489,36 @@ def write_shared_palette_file(
 # Main processing function
 # ---------------------------------------------------------------------------
 
+def collect_atlas_images(
+    xml_path: str,
+    atlas_png_override: Optional[str] = None,
+    restore_original_size: bool = False,
+    only_sprites: Optional[List[str]] = None,
+) -> List[Any]:
+    """Return extracted RGBA sprite images from a TexturePacker atlas."""
+    if Image is None:
+        raise RuntimeError('Pillow is required (pip install pillow)')
+    xml_p = Path(xml_path)
+    image_path_attr, sprites = parse_atlas_xml(xml_path)
+    if atlas_png_override:
+        atlas_png_path = Path(atlas_png_override)
+    else:
+        atlas_png_path = xml_p.parent / image_path_attr
+    if not atlas_png_path.exists():
+        raise FileNotFoundError(f"Atlas PNG not found: {atlas_png_path}")
+    atlas_img = Image.open(str(atlas_png_path))
+    if only_sprites:
+        only_set = set(only_sprites)
+        sprites = [
+            s for s in sprites
+            if s['n'] in only_set or Path(s['n']).stem in only_set
+        ]
+    images: List[Any] = []
+    for sprite in sprites:
+        images.append(extract_sprite(atlas_img, sprite, restore_original_size))
+    return images
+
+
 def process_atlas(
     xml_path: str,
     atlas_png_override: Optional[str] = None,
@@ -502,6 +532,8 @@ def process_atlas(
     force: bool = False,
     deduplicate_frames: bool = False,
     shared_palette_label: Optional[str] = None,
+    external_palette: Optional[List[int]] = None,
+    external_has_transparent: Optional[bool] = None,
 ) -> Tuple[List[Tuple[Path, str, Dict]], List[int], bool]:
     """
     Parse a TexturePacker XML atlas and generate one BOB .s file per sprite.
@@ -510,6 +542,8 @@ def process_atlas(
     colour index N means the same Amiga colour in every generated BOB file.
     When `shared_palette_label` is supplied, every descriptor refers to that
     external palette instead of storing a private palette copy.
+    When `external_palette` is supplied, sprites are indexed onto that palette
+    instead of building a private one from this atlas alone.
 
     Returns:
         (results, shared_palette, has_transparent)
@@ -579,9 +613,17 @@ def process_atlas(
             print(f"  [ERROR] {name}: {e}", file=sys.stderr)
 
     # ---- Step 2: Build shared palette from all sprites combined ----
-    print(f"Quantizing {len(sprite_imgs)} sprites together for shared palette "
-          f"({planes} bitplanes, {2**planes} colors)...")
-    shared_palette, has_transparent = build_shared_palette(sprite_imgs, planes, use_dither)
+    if external_palette is not None:
+        shared_palette = list(external_palette)
+        has_transparent = bool(external_has_transparent)
+        print(
+            f"Indexing {len(sprite_imgs)} sprites onto external palette "
+            f"({planes} bitplanes, {2**planes} colors)..."
+        )
+    else:
+        print(f"Quantizing {len(sprite_imgs)} sprites together for shared palette "
+              f"({planes} bitplanes, {2**planes} colors)...")
+        shared_palette, has_transparent = build_shared_palette(sprite_imgs, planes, use_dither)
     print()
 
     # ---- Step 3: Generate one BOB file per sprite ----
@@ -648,7 +690,10 @@ def process_atlas(
                 atlas_mtime = atlas_png_path.stat().st_mtime
                 script_mtime = Path(__file__).stat().st_mtime
                 bob_mtime = Path(__file__).with_name('bob_importer.py').stat().st_mtime
-                if out_mtime >= max(xml_mtime, atlas_mtime, script_mtime, bob_mtime):
+                cache_ok = out_mtime >= max(xml_mtime, atlas_mtime, script_mtime, bob_mtime)
+                if external_palette is not None:
+                    cache_ok = False
+                if cache_ok:
                     output_text = out_file.read_text(encoding='utf-8')
                     has_external_palette = '; External shared palette:' in output_text
                     if ('; Alias labels:' in output_text

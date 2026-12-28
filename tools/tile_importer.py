@@ -7,6 +7,7 @@ tile-based rendering. The tileset is stored in row-interleaved format (for each
 pixel row: plane0, plane1, plane2, plane3, plane4).
 """
 from pathlib import Path
+import importlib.util
 import os
 from typing import Optional
 import re
@@ -382,6 +383,166 @@ def export_tileset_asm(
         )
     
     return '\n'.join(lines)
+
+
+def _pack_tile_row(row_indices, tile_width: int, plane_idx: int) -> int:
+    packed = 0
+    for bit_pos in range(tile_width):
+        if bit_pos < len(row_indices):
+            idx = row_indices[bit_pos]
+            bit = (idx >> plane_idx) & 1
+            packed = (packed << 1) | bit
+        else:
+            packed = packed << 1
+    return packed
+
+
+def export_indexed_tiles_asm(
+    tile_indices: list,
+    out_label: str,
+    tile_width: int,
+    tile_height: int,
+    planes: int,
+    *,
+    source_name: str,
+    palette_words: Optional[list] = None,
+    omit_palette: bool = False,
+    palette_note: Optional[str] = None,
+) -> str:
+    """Emit chip tileset data from per-tile index rows (XML order or grid order)."""
+    if tile_width not in (8, 16, 32):
+        raise ValueError(f"tile_width must be 8, 16, or 32, got {tile_width}")
+    if tile_height not in (8, 16, 32):
+        raise ValueError(f"tile_height must be 8, 16, or 32, got {tile_height}")
+    if not tile_indices:
+        raise ValueError("tileset contains no tiles")
+
+    lines = [
+        "; Auto-generated tileset include",
+        f"; Tileset data generated from {source_name}",
+        (
+            f"; Tile-by-tile row-interleaved format: {planes} bitplanes, "
+            f"tile size={tile_width}x{tile_height}, {len(tile_indices)} tiles"
+        ),
+        (
+            f"; Layout: For each tile, for each row (y=0..{tile_height - 1}): "
+            f"plane0, plane1, ..., plane{planes - 1} bytes"
+        ),
+        "\tSECTION tileset,DATA_C",
+        "\tCNOP\t0,4",
+        f"\tXDEF\t{out_label}",
+        f"{out_label}:",
+    ]
+    for tile_idx, indices_by_row in enumerate(tile_indices):
+        lines.append(f"\t; Tile {tile_idx}")
+        for row in range(tile_height):
+            row_indices = indices_by_row[row] if row < len(indices_by_row) else []
+            for plane_idx in range(planes):
+                packed = _pack_tile_row(row_indices, tile_width, plane_idx)
+                if tile_width == 8:
+                    lines.append(
+                        f"\tDC.B\t${packed:02X}\t; tile={tile_idx} y={row} plane={plane_idx}"
+                    )
+                elif tile_width == 16:
+                    lines.append(
+                        f"\tDC.W\t${packed:04X}\t; tile={tile_idx} y={row} plane={plane_idx}"
+                    )
+                else:
+                    lines.append(
+                        f"\tDC.L\t${packed:08X}\t; tile={tile_idx} y={row} plane={plane_idx}"
+                    )
+
+    max_colors = 2 ** planes
+    if not omit_palette:
+        palette_label = f"{out_label}_palette"
+        lines.append(f"\n{palette_label}:")
+        words = list(palette_words or [])
+        for i in range(max_colors):
+            word = int(words[i]) & 0xFFF if i < len(words) else 0
+            lines.append(f"\tDC.W\t${word:03X}\t; color {i}")
+    elif palette_note:
+        lines.append("")
+        lines.append(f"; Palette omitted — indices use {palette_note}")
+    return "\n".join(lines)
+
+
+def palette_rgb_to_words(shared_palette, planes: int) -> list:
+    words = []
+    max_colors = 2 ** planes
+    for i in range(max_colors):
+        r = int(round(shared_palette[i * 3] / 17.0))
+        g = int(round(shared_palette[i * 3 + 1] / 17.0))
+        b = int(round(shared_palette[i * 3 + 2] / 17.0))
+        words.append((r << 8) | (g << 4) | b)
+    return words
+
+
+def load_xml_tileset_images(xml_path: str, png_path: str, tile_width: int, tile_height: int):
+    """Extract TexturePacker frames as uniform tiles in XML order.
+
+    Frames are restored to original size. Rotation and mixed sizes are rejected.
+    Returns a list of RGBA images.
+    """
+    if Image is None:
+        raise RuntimeError("Pillow is required for tile importing (pip install pillow)")
+
+    spec = importlib.util.spec_from_file_location(
+        "texturepacker_atlas_importer",
+        Path(__file__).parent / "texturepacker_atlas_importer.py",
+    )
+    atlas = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(atlas)
+
+    _image_path, sprites = atlas.parse_atlas_xml(str(xml_path))
+    if not sprites:
+        raise ValueError(f"tileset atlas {Path(xml_path).name} contains no sprites")
+
+    sheet = Image.open(png_path)
+    images = []
+    for sprite in sprites:
+        name = sprite.get("n") or "?"
+        if sprite.get("rotated"):
+            raise ValueError(
+                f"tileset atlas frame {name!r} is rotated; export tiles without rotation"
+            )
+        img = atlas.extract_sprite(sheet, sprite, restore_original_size=True)
+        if img.width != tile_width or img.height != tile_height:
+            raise ValueError(
+                f"tileset atlas frame {name!r} is {img.width}x{img.height}, "
+                f"expected {tile_width}x{tile_height}"
+            )
+        images.append(img)
+    return images
+
+
+def index_images_with_palette(images, shared_palette, has_transparent: bool, planes: int):
+    spec = importlib.util.spec_from_file_location(
+        "texturepacker_atlas_importer",
+        Path(__file__).parent / "texturepacker_atlas_importer.py",
+    )
+    atlas = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(atlas)
+    return [
+        atlas.quantize_sprite_with_palette(img, shared_palette, has_transparent, planes)
+        for img in images
+    ]
+
+
+def split_grid_image(png_path: str, tile_width: int, tile_height: int):
+    """Split a PNG grid into row-major tile images."""
+    if Image is None:
+        raise RuntimeError("Pillow is required for tile importing (pip install pillow)")
+    img = Image.open(png_path).convert("RGBA")
+    if img.width % tile_width or img.height % tile_height:
+        raise ValueError(
+            f"Image size {img.width}x{img.height} must be a multiple of "
+            f"{tile_width}x{tile_height}"
+        )
+    tiles = []
+    for ty in range(0, img.height, tile_height):
+        for tx in range(0, img.width, tile_width):
+            tiles.append(img.crop((tx, ty, tx + tile_width, ty + tile_height)))
+    return tiles
 
 
 def import_tileset_to_include(

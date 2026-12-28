@@ -345,6 +345,7 @@ class ScrEditor(QWidget):
         self._bg_image: Optional[QImage] = None
         self._bg_dither = "fs"
         self._tileset_image: Optional[QImage] = None
+        self._tile_frames: list[QImage] = []
         self._tile_pixmaps: list[QPixmap] = []
         self._map: list[list[int]] = []
         self._selected_cell = 1
@@ -694,14 +695,57 @@ class ScrEditor(QWidget):
             return path if path.is_file() else None
         return self._prefab_palette_path(prefab)
 
+    def _shared_palette_name(self) -> Optional[str]:
+        root = self._project_root()
+        if root is None:
+            return None
+        if self._has_tileset():
+            path = self._resolve_rel(self._tileset_path.text().strip())
+            if path.is_file():
+                try:
+                    doc = self._scr.ScreenDoc(
+                        name="preview",
+                        mode=self._current_mode(),
+                        background_kind="color",
+                        tileset_path=self._tileset_path.text().strip(),
+                        tileset_resolved=path,
+                        source_path=self.path,
+                    )
+                    shared = self._scr.registry_shared_tileset(doc)
+                    if shared is not None:
+                        return shared[0]
+                except Exception:  # noqa: BLE001
+                    return None
+            return None
+        prefabs = [self._prefab_for_bob(bob) for bob in self._bobs]
+        names = {
+            item.palette_label
+            for item in prefabs
+            if item is not None and item.palette_label
+        }
+        if len(names) == 1:
+            name = next(iter(names))
+            try:
+                self._scr.shared_palette_words(root, name)
+                return name
+            except Exception:  # noqa: BLE001
+                return None
+        return None
+
     def _active_palette_words(self) -> list[int]:
         lores = self._lores()
         colors = 32 if lores else 16
         words = list(_default_palette(lores))
         try:
-            if self._has_tileset():
+            root = self._project_root()
+            shared_name = self._shared_palette_name()
+            if shared_name and root is not None:
+                words = self._scr.shared_palette_words(root, shared_name)
+            elif self._has_tileset():
                 path = self._resolve_rel(self._tileset_path.text().strip())
-                if path.is_file():
+                if path.is_file() and path.suffix.lower() == ".xml":
+                    words = self._scr.tileset_palette_words(path, self._current_tile())
+                elif path.is_file():
                     words = self._convert_palette_words(path, colors=32, index0="backdrop")
             else:
                 path = self._object_palette_path()
@@ -714,6 +758,51 @@ class ScrEditor(QWidget):
         while len(words) < colors:
             words.append(0)
         return words[:colors]
+
+    def _remap_preview_image(self, image: QImage, *, reserve_zero: bool = False) -> QImage:
+        """Map preview pixels onto the active RGB4 palette."""
+        if image is None or image.isNull():
+            return image
+        words = self._active_palette_words()
+        colors = [_rgb4_to_qcolor(word) for word in words]
+        src = image.convertToFormat(QImage.Format.Format_ARGB32)
+        out = QImage(src.size(), QImage.Format.Format_ARGB32)
+        for y in range(src.height()):
+            for x in range(src.width()):
+                color = src.pixelColor(x, y)
+                if color.alpha() < 128:
+                    out.setPixelColor(x, y, QColor(0, 0, 0, 0))
+                    continue
+                start = 1 if reserve_zero and len(colors) > 1 else 0
+                best = start
+                best_d = 1 << 30
+                for index in range(start, len(colors)):
+                    pal = colors[index]
+                    dist = (
+                        (color.red() - pal.red()) ** 2
+                        + (color.green() - pal.green()) ** 2
+                        + (color.blue() - pal.blue()) ** 2
+                    )
+                    if dist < best_d:
+                        best_d = dist
+                        best = index
+                pal = colors[best] if colors else QColor(0, 0, 0)
+                out.setPixelColor(
+                    x, y, QColor(pal.red(), pal.green(), pal.blue(), color.alpha())
+                )
+        return out
+
+    def _pil_to_qimage(self, image) -> QImage:
+        rgba = image.convert("RGBA")
+        raw = rgba.tobytes("raw", "RGBA")
+        qimage = QImage(
+            raw,
+            rgba.width,
+            rgba.height,
+            rgba.width * 4,
+            QImage.Format.Format_RGBA8888,
+        )
+        return qimage.copy()
 
     def _rebuild_color_choices(self, index: int) -> None:
         palette = self._active_palette_words()
@@ -768,6 +857,7 @@ class ScrEditor(QWidget):
     def _reload_images(self) -> None:
         self._bg_image = None
         self._tileset_image = None
+        self._tile_frames = []
         self._tile_pixmaps = []
         self._palette.clear()
         if self._bg_kind.currentData() == "image" and self._image_path.text().strip():
@@ -777,9 +867,24 @@ class ScrEditor(QWidget):
                 self._error.setText(str(exc))
         if self._has_tileset():
             try:
-                image = self._load_qimage(self._resolve_rel(self._tileset_path.text().strip()))
-                self._tileset_image = image
-                self._slice_tiles(image, self._current_tile())
+                path = self._resolve_rel(self._tileset_path.text().strip())
+                tile = self._current_tile()
+                if path.suffix.lower() == ".xml":
+                    frames = [
+                        self._pil_to_qimage(frame)
+                        for frame in self._scr.load_screen_tile_images(path, tile)
+                    ]
+                    if self._shared_palette_name():
+                        frames = [
+                            self._remap_preview_image(frame, reserve_zero=True)
+                            for frame in frames
+                        ]
+                    self._tile_frames = frames
+                    self._slice_tile_frames(frames)
+                else:
+                    image = self._load_qimage(path)
+                    self._tileset_image = image
+                    self._slice_tiles(image, tile)
             except Exception as exc:  # noqa: BLE001
                 self._error.setText(str(exc))
 
@@ -800,8 +905,36 @@ class ScrEditor(QWidget):
             for index in range(cols * rows):
                 tx = (index % cols) * tile
                 ty = (index // cols) * tile
-                pix = QPixmap.fromImage(image.copy(QRect(tx, ty, tile, tile))).scaled(
+                piece = image.copy(QRect(tx, ty, tile, tile))
+                if self._shared_palette_name():
+                    piece = self._remap_preview_image(piece, reserve_zero=True)
+                pix = QPixmap.fromImage(piece).scaled(
                     32, 32, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.FastTransformation
+                )
+                self._tile_pixmaps.append(pix)
+                item = QListWidgetItem(str(index + 1))
+                item.setIcon(pix)
+                self._palette.addItem(item)
+        finally:
+            self._palette.blockSignals(False)
+        self._restore_tile_choice()
+
+    def _slice_tile_frames(self, frames: list[QImage]) -> None:
+        self._tile_pixmaps = []
+        self._palette.blockSignals(True)
+        try:
+            self._palette.clear()
+            if not frames:
+                self._error.setText("Tileset contains no tiles")
+                self._tile_choice = None
+                self._erase = False
+                return
+            for index, frame in enumerate(frames):
+                pix = QPixmap.fromImage(frame).scaled(
+                    32,
+                    32,
+                    Qt.AspectRatioMode.IgnoreAspectRatio,
+                    Qt.TransformationMode.FastTransformation,
                 )
                 self._tile_pixmaps.append(pix)
                 item = QListWidgetItem(str(index + 1))
@@ -839,22 +972,32 @@ class ScrEditor(QWidget):
             index = self._selected_color_index()
             rgb = palette[index] if 0 <= index < len(palette) else 0
             image.fill(_rgb4_to_qcolor(rgb))
-        if self._has_tileset() and self._tileset_image is not None and self._map:
+        if self._has_tileset() and self._map and (
+            self._tileset_image is not None or self._tile_frames
+        ):
             tile = self._current_tile()
             painter = QPainter(image)
-            cols = self._tileset_image.width() // tile
-            for row_i, row in enumerate(self._map):
-                for col_i, cell in enumerate(row):
-                    if cell <= 0:
-                        continue
-                    index = cell - 1
-                    tx = (index % cols) * tile
-                    ty = (index // cols) * tile
-                    painter.drawImage(
-                        QPoint(col_i * tile, row_i * tile),
-                        self._tileset_image,
-                        QRect(tx, ty, tile, tile),
-                    )
+            remap = bool(self._shared_palette_name())
+            if self._tile_frames:
+                for row_i, row in enumerate(self._map):
+                    for col_i, cell in enumerate(row):
+                        if cell <= 0 or cell > len(self._tile_frames):
+                            continue
+                        frame = self._tile_frames[cell - 1]
+                        painter.drawImage(QPoint(col_i * tile, row_i * tile), frame)
+            elif self._tileset_image is not None:
+                cols = self._tileset_image.width() // tile
+                for row_i, row in enumerate(self._map):
+                    for col_i, cell in enumerate(row):
+                        if cell <= 0:
+                            continue
+                        index = cell - 1
+                        tx = (index % cols) * tile
+                        ty = (index // cols) * tile
+                        piece = self._tileset_image.copy(QRect(tx, ty, tile, tile))
+                        if remap:
+                            piece = self._remap_preview_image(piece, reserve_zero=True)
+                        painter.drawImage(QPoint(col_i * tile, row_i * tile), piece)
             painter.end()
         if self._has_tileset() and self._map:
             painter = QPainter(image)
@@ -1005,7 +1148,7 @@ class ScrEditor(QWidget):
             self,
             "Tileset image",
             start,
-            "Images (*.png *.iff *.ilbm *.lbm);;All (*.*)",
+            "Tilesets (*.png *.iff *.ilbm *.lbm *.xml);;All (*.*)",
         )
         if not path:
             return
@@ -1348,7 +1491,10 @@ class ScrEditor(QWidget):
             if not bob.visible or bob.image is None:
                 continue
             vx, vy = self._bob_visual(bob)
-            painter.drawImage(QPoint(vx, vy), bob.image)
+            drawn = bob.image
+            if self._shared_palette_name():
+                drawn = self._remap_preview_image(drawn)
+            painter.drawImage(QPoint(vx, vy), drawn)
         painter.end()
 
     def _sync_overlays(self) -> None:
@@ -1667,7 +1813,10 @@ class ScrEditor(QWidget):
         if self._bg_kind.currentData() == "image":
             notes.append("BOB colors follow the picture palette.")
         if self._has_tileset():
-            notes.append("BOB colors follow the tileset palette.")
+            if self._shared_palette_name():
+                notes.append("BOB and tile colors follow the shared game palette.")
+            else:
+                notes.append("BOB colors follow the tileset palette.")
         prefabs = [self._prefab_for_bob(bob) for bob in self._bobs]
         palettes = {item.palette_label for item in prefabs if item is not None}
         if len(palettes) > 1:

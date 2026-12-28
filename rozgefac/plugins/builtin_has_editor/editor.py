@@ -279,6 +279,23 @@ class PlainTextEditor(QWidget):
     def source_path(self) -> Path:
         return self.path
 
+    def text_edit(self) -> HasCodeEdit:
+        return self._editor
+
+    def selected_text(self) -> str:
+        return self._editor.textCursor().selectedText().replace("\u2029", "\n")
+
+    def document_text(self) -> str:
+        return self._editor.toPlainText()
+
+    def select_match(self, start: int, length: int) -> None:
+        cursor = QTextCursor(self._editor.document())
+        cursor.setPosition(int(start))
+        cursor.setPosition(int(start) + int(length), QTextCursor.MoveMode.KeepAnchor)
+        self._editor.setTextCursor(cursor)
+        self._editor.setFocus()
+        self._editor.centerCursor()
+
 
 def create_has_editor(host: HostAPI, path: str) -> QWidget:
     return PlainTextEditor(host, path)

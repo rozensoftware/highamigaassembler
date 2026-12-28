@@ -52,6 +52,7 @@ def _checked_frames(form: ImportOptionsForm) -> list[str]:
     [
         ("bob", "planes=3 dither=fs add_word", "planes=3 dither=fs add_word"),
         ("bob", "planes=5", "planes=5"),
+        ("bob", "planes=5 palette=game", "planes=5 palette=game"),
         ("sprite", "dither=fs vstart=40 vstop=56", "dither=fs vstart=40 vstop=56"),
         ("sprite", "", ""),
         ("image", "mode=hires dither=none", "mode=hires dither=none"),
@@ -71,6 +72,11 @@ def _checked_frames(form: ImportOptionsForm) -> list[str]:
             "tile_w=32 tile_h=8 planes=4 dither=fs match_palette=tiles strict_palette",
         ),
         (
+            "tileset",
+            "tile_w=16 tile_h=16 planes=5 palette=game atlas_png=tiles.png",
+            "tile_w=16 tile_h=16 planes=5 palette=game atlas_png=tiles.png",
+        ),
+        (
             "tilemap",
             "layer=Ground allow_flip index_size=b firstgid=7 tileset=maze",
             "layer=Ground allow_flip index_size=b firstgid=7 tileset=maze",
@@ -83,6 +89,11 @@ def _checked_frames(form: ImportOptionsForm) -> list[str]:
             "planes=4 dither=fs add_word shared_palette=no dedupe restore_original_size atlas_png=sheet.png",
         ),
         ("atlas", "planes=5", "planes=5 shared_palette"),
+        (
+            "atlas",
+            "planes=5 shared_palette palette=game",
+            "planes=5 shared_palette palette=game",
+        ),
     ],
 )
 def test_import_options_round_trip(qapp, kind: str, options: str, expected: str):
@@ -162,6 +173,29 @@ def test_invalid_option_pairs_are_rejected(qapp):
 
     tilemap = _load("tilemap", "layer=A layers=B")
     assert tilemap.options_error() == "Use either layer or layers, not both."
+
+    tiles_both = _load(
+        "tileset",
+        "tile_w=16 tile_h=16 planes=5 palette=game match_palette=game",
+    )
+    assert tiles_both.options_error() == "Use either palette or match_palette, not both."
+
+    atlas_private = _load("atlas", "planes=5 shared_palette=no palette=game")
+    assert atlas_private.options_error() == "palette needs shared_palette."
+
+
+def test_new_graphics_imports_default_to_game_palette(qapp):
+    bob = ImportOptionsForm()
+    bob.set_kind("bob", apply_defaults=True)
+    assert bob.to_options_string() == "planes=5 palette=game"
+
+    atlas = ImportOptionsForm()
+    atlas.set_kind("atlas", apply_defaults=True)
+    assert atlas.to_options_string() == "planes=5 shared_palette palette=game"
+
+    tiles = ImportOptionsForm()
+    tiles.set_kind("tileset", apply_defaults=True)
+    assert tiles.to_options_string() == "tile_w=16 tile_h=16 planes=5 palette=game"
 
 
 def test_properties_apply_keeps_tileset_aliases(qapp, tmp_path: Path):

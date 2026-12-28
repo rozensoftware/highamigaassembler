@@ -130,13 +130,13 @@ def guess_kind(path: Path) -> str:
 
 def default_options(kind: str) -> str:
     if kind == "bob":
-        return "planes=5"
+        return "planes=5 palette=game"
     if kind == "image":
         return "mode=lores dither=fs"
     if kind == "atlas":
-        return "planes=5 shared_palette"
+        return "planes=5 shared_palette palette=game"
     if kind == "tileset":
-        return "tile_w=16 tile_h=16 planes=5"
+        return "tile_w=16 tile_h=16 planes=5 palette=game"
     if kind == "palette":
         return "colors=32"
     return ""
@@ -204,6 +204,8 @@ def serialize_options(kind: str, values: dict) -> str:
         if dither and dither != "none":
             kv("dither", dither)
         flag("add_word")
+        if vals.get("palette"):
+            kv("palette", vals["palette"])
     elif kind == "sprite":
         dither = vals.get("dither", "none")
         if dither and dither != "none":
@@ -247,6 +249,10 @@ def serialize_options(kind: str, values: dict) -> str:
         if vals.get("match_palette"):
             kv("match_palette", vals["match_palette"])
         flag("strict_palette")
+        if vals.get("palette"):
+            kv("palette", vals["palette"])
+        if vals.get("atlas_png"):
+            kv("atlas_png", vals["atlas_png"])
     elif kind == "tilemap":
         if vals.get("layer"):
             kv("layer", vals["layer"])
@@ -281,6 +287,8 @@ def serialize_options(kind: str, values: dict) -> str:
             kv("sprites", vals["sprites"])
         if vals.get("atlas_png"):
             kv("atlas_png", vals["atlas_png"])
+        if vals.get("palette"):
+            kv("palette", vals["palette"])
     else:
         for k, v in vals.items():
             if isinstance(v, bool):

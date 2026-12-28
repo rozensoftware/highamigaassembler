@@ -49,6 +49,7 @@ DITHERS = ("none", "fs", "ordered")
 DEFAULT_DITHER = "fs"
 IMAGE_SUFFIXES = {".png", ".iff", ".ilbm", ".lbm"}
 ATLAS_SUFFIXES = {".xml"}
+TILESET_SUFFIXES = IMAGE_SUFFIXES | ATLAS_SUFFIXES
 ANIM_SUFFIXES = {".anim"}
 YES_NO = {"yes": True, "no": False}
 SPOT_NAMED = ("tl", "tr", "bl", "br", "center")
@@ -347,6 +348,249 @@ def _resolve_asset(
     if source is not None and not resolved.is_file():
         raise ScrError(f"line {line_no}: {kind.lower()} not found: {resolved}")
     return resolved
+
+
+def _resolve_tileset(
+    rel: str,
+    *,
+    base_dir: Path,
+    source: Optional[Path],
+    line_no: int,
+) -> Path:
+    suffix = Path(rel).suffix.lower()
+    if suffix not in TILESET_SUFFIXES:
+        raise ScrError(
+            f"line {line_no}: TILESET must be PNG, IFF, or TexturePacker XML "
+            f"({', '.join(sorted(TILESET_SUFFIXES))}); got {rel!r}"
+        )
+    resolved = (base_dir / rel).resolve()
+    if source is not None and not resolved.is_file():
+        raise ScrError(f"line {line_no}: tileset not found: {resolved}")
+    return resolved
+
+
+def _load_tool_module(module_name: str, filename: str):
+    try:
+        import importlib
+
+        return importlib.import_module(f"tools.{module_name}")
+    except ImportError:
+        import importlib.util
+
+        tools_dir = Path(__file__).resolve().parent
+        spec = importlib.util.spec_from_file_location(
+            module_name, tools_dir / filename
+        )
+        if spec is None or spec.loader is None:
+            raise ScrError(f"cannot load {filename}")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+
+def _xml_companion_png(xml_path: Path, atlas_png: Optional[str] = None) -> Path:
+    if atlas_png:
+        raw = str(atlas_png).strip()
+        override = Path(raw)
+        if override.is_file():
+            return override.resolve()
+        beside = xml_path.parent / raw
+        if beside.is_file():
+            return beside.resolve()
+        raise ScrError(f"tileset atlas_png not found: {raw}")
+    try:
+        root = ET.parse(xml_path).getroot()
+    except (ET.ParseError, OSError) as exc:
+        raise ScrError(f"failed to read tileset XML {xml_path}: {exc}") from exc
+    image_path = (root.get("imagePath") or "").strip()
+    if not image_path:
+        raise ScrError(f"tileset XML {xml_path.name} has no imagePath")
+    png = (xml_path.parent / image_path).resolve()
+    if not png.is_file():
+        raise ScrError(
+            f"tileset XML {xml_path.name} companion PNG not found: {png}"
+        )
+    return png
+
+
+def load_screen_tile_images(
+    tileset: Path,
+    tile: int,
+    *,
+    atlas_png: Optional[str] = None,
+) -> list:
+    """Return RGBA tile frames in paint order (PNG grid or XML sprite order)."""
+    tileset = Path(tileset)
+    importer = _load_tool_module("tile_importer", "tile_importer.py")
+    if tileset.suffix.lower() == ".xml":
+        png = _xml_companion_png(tileset, atlas_png)
+        try:
+            return importer.load_xml_tileset_images(str(tileset), str(png), tile, tile)
+        except ValueError as exc:
+            raise ScrError(str(exc)) from exc
+    tile_w, tile_h = _image_size(tileset)
+    if tile_w % tile or tile_h % tile:
+        raise ScrError(
+            f"TILESET size {tile_w}x{tile_h} is not a multiple of TILE {tile}"
+        )
+    try:
+        return importer.split_grid_image(str(tileset), tile, tile)
+    except ValueError as exc:
+        raise ScrError(str(exc)) from exc
+
+
+def _tileset_tile_count(tileset: Path, tile: int, *, line_no: int) -> int:
+    if tileset.suffix.lower() == ".xml":
+        try:
+            count = len(load_screen_tile_images(tileset, tile))
+        except ScrError as exc:
+            raise ScrError(f"line {line_no}: {exc}") from exc
+    else:
+        tile_w, tile_h = _image_size(tileset)
+        if tile_w % tile or tile_h % tile:
+            raise ScrError(
+                f"line {line_no}: TILESET size {tile_w}x{tile_h} is not a "
+                f"multiple of TILE {tile}"
+            )
+        count = (tile_w // tile) * (tile_h // tile)
+    if count < 1:
+        raise ScrError(f"line {line_no}: TILESET contains no tiles")
+    return count
+
+
+def _palette_words_from_rgb(shared_palette: list[int], planes: int) -> list[int]:
+    words: list[int] = []
+    max_colors = 2 ** planes
+    for i in range(max_colors):
+        r = int(round(shared_palette[i * 3] / 17.0))
+        g = int(round(shared_palette[i * 3 + 1] / 17.0))
+        b = int(round(shared_palette[i * 3 + 2] / 17.0))
+        words.append((r << 8) | (g << 4) | b)
+    return words
+
+
+def _option_value(options: str, name: str) -> Optional[str]:
+    for token in options.split():
+        if token.startswith(name + "="):
+            value = token.split("=", 1)[1].strip().strip('"')
+            return value or None
+    return None
+
+
+def _registry_entry_for_path(
+    root: Path, resolved: Path
+) -> Optional[tuple[str, str, str, str]]:
+    resolved = resolved.resolve()
+    for kind, rel, label, options in _parse_registry_imports(root):
+        candidate = (root / rel).resolve()
+        if candidate == resolved or Path(rel).name == resolved.name:
+            return kind, rel, label, options
+    return None
+
+
+def registry_shared_tileset(
+    doc: ScreenDoc,
+) -> Optional[tuple[str, str]]:
+    """Return (palette_label, tileset_label) when the tileset joins a named palette."""
+    if doc.tileset_resolved is None:
+        return None
+    root = _project_root_for_doc(doc)
+    if root is None:
+        return None
+    entry = _registry_entry_for_path(root, doc.tileset_resolved)
+    if entry is None:
+        return None
+    kind, _rel, label, options = entry
+    if kind != "tileset":
+        return None
+    palette = _option_value(options, "palette")
+    if not palette:
+        return None
+    return palette, label
+
+
+def _collect_palette_member_images(root: Path, palette_name: str) -> tuple[list, int, bool]:
+    images: list = []
+    planes = 5
+    use_dither = False
+    atlas = _load_tool_module(
+        "texturepacker_atlas_importer", "texturepacker_atlas_importer.py"
+    )
+    tile = _load_tool_module("tile_importer", "tile_importer.py")
+    from PIL import Image
+
+    for kind, rel, _label, options in _parse_registry_imports(root):
+        if _option_value(options, "palette") != palette_name:
+            continue
+        source = (root / rel).resolve()
+        if not source.is_file():
+            continue
+        member_planes = 5
+        for token in options.split():
+            if token.startswith("planes="):
+                try:
+                    member_planes = int(token.split("=", 1)[1])
+                except ValueError:
+                    member_planes = 5
+        planes = member_planes
+        if "dither=fs" in options.split():
+            use_dither = True
+        atlas_png = _option_value(options, "atlas_png")
+        if kind == "bob":
+            with Image.open(source) as img:
+                images.append(img.convert("RGBA"))
+        elif kind == "atlas":
+            sprites = _option_value(options, "sprites")
+            only = None
+            if sprites:
+                only = [part.strip() for part in re.split(r"[,+]", sprites) if part.strip()]
+            restore = "restore_original_size" in options.split()
+            images.extend(
+                atlas.collect_atlas_images(
+                    str(source),
+                    atlas_png_override=atlas_png,
+                    restore_original_size=restore,
+                    only_sprites=only,
+                )
+            )
+        elif kind == "tileset":
+            tile_w = 16
+            tile_h = 16
+            for token in options.split():
+                if token.startswith("tile_w=") or token.startswith("tile_width="):
+                    tile_w = int(token.split("=", 1)[1])
+                elif token.startswith("tile_h=") or token.startswith("tile_height="):
+                    tile_h = int(token.split("=", 1)[1])
+            if source.suffix.lower() == ".xml":
+                png = _xml_companion_png(source, atlas_png)
+                images.extend(
+                    tile.load_xml_tileset_images(str(source), str(png), tile_w, tile_h)
+                )
+            else:
+                images.extend(tile.split_grid_image(str(source), tile_w, tile_h))
+    return images, planes, use_dither
+
+
+def shared_palette_words(root: Path, palette_name: str) -> list[int]:
+    """Quantize every registry member of ``palette_name`` into RGB4 words."""
+    images, planes, use_dither = _collect_palette_member_images(root, palette_name)
+    if not images:
+        raise ScrError(f"palette={palette_name} has no pixels")
+    atlas = _load_tool_module(
+        "texturepacker_atlas_importer", "texturepacker_atlas_importer.py"
+    )
+    shared, _has_t = atlas.build_shared_palette(images, planes, use_dither)
+    return _palette_words_from_rgb(shared, planes)
+
+
+def tileset_palette_words(tileset: Path, tile: int) -> list[int]:
+    """Private 32-color palette for one screen tileset."""
+    images = load_screen_tile_images(tileset, tile)
+    atlas = _load_tool_module(
+        "texturepacker_atlas_importer", "texturepacker_atlas_importer.py"
+    )
+    shared, _has_t = atlas.build_shared_palette(images, TILESET_PLANES, False)
+    return _palette_words_from_rgb(shared, TILESET_PLANES)
 
 
 def _resolve_bob_source(
@@ -793,12 +1037,11 @@ def parse_scr_text(text: str, source_path: Optional[Path] = None) -> ScreenDoc:
                 f'line {tileset_line}: TILESET must be a quoted path, e.g. TILESET "assets/tiles.png"'
             )
         tileset_path = tileset_match.group(1)
-        tileset_resolved = _resolve_asset(
+        tileset_resolved = _resolve_tileset(
             tileset_path,
             base_dir=base_dir,
             source=source,
             line_no=tileset_line,
-            kind="TILESET",
         )
         tile_text, tile_line = fields["TILE"]
         try:
@@ -824,15 +1067,9 @@ def parse_scr_text(text: str, source_path: Optional[Path] = None) -> ScreenDoc:
                     f"(got {len(row)})"
                 )
         if source is not None and tileset_resolved.is_file():
-            tile_w, tile_h = _image_size(tileset_resolved)
-            if tile_w % tile_size or tile_h % tile_size:
-                raise ScrError(
-                    f"line {tileset_line}: TILESET size {tile_w}x{tile_h} is not a "
-                    f"multiple of TILE {tile_size}"
-                )
-            tileset_tile_count = (tile_w // tile_size) * (tile_h // tile_size)
-            if tileset_tile_count < 1:
-                raise ScrError(f"line {tileset_line}: TILESET contains no tiles")
+            tileset_tile_count = _tileset_tile_count(
+                tileset_resolved, tile_size, line_no=tileset_line
+            )
             for row in map_rows:
                 for cell in row:
                     if cell > tileset_tile_count:
@@ -1432,23 +1669,29 @@ def _option_flag(options: str, name: str, default: bool) -> bool:
 
 def prefab_palette_label(doc: ScreenDoc, instance: BobInstance) -> str:
     """Return the HAS palette label for one placed prefab."""
-    if not instance.is_atlas:
-        return f"{instance.prefab}_palette"
     root = _project_root_for_doc(doc)
     if root is not None:
         source = instance.source_resolved
+        want_kind = "atlas" if instance.is_atlas else "bob"
         for kind, rel, label, options in _parse_registry_imports(root):
-            if kind != "atlas":
+            if kind != want_kind:
                 continue
             candidate = (root / rel).resolve()
-            if source is not None and candidate == source:
-                if _option_flag(options, "shared_palette", True):
-                    return f"{label}_palette"
-                return f"{instance.prefab}_palette"
-            if Path(rel).name == Path(instance.source_path).name:
-                if _option_flag(options, "shared_palette", True):
-                    return f"{label}_palette"
-                return f"{instance.prefab}_palette"
+            matched = (source is not None and candidate == source) or (
+                Path(rel).name == Path(instance.source_path).name
+            )
+            if not matched:
+                continue
+            named = _option_value(options, "palette")
+            if named:
+                return named
+            if kind == "bob":
+                return f"{label}_palette"
+            if _option_flag(options, "shared_palette", True):
+                return f"{label}_palette"
+            return f"{instance.prefab}_palette"
+    if not instance.is_atlas:
+        return f"{instance.prefab}_palette"
     # Default atlas imports share one palette named after the atlas label.
     # Without a registry, fall back to the frame palette symbol.
     return f"{instance.prefab}_palette"
@@ -1549,20 +1792,37 @@ def export_has(doc: ScreenDoc, output_path: Path) -> str:
             f"mode={doc.image_mode} dither={doc.dither};"
         )
         lines.append("")
+    tile_palette_label = doc.palette_label
+    tile_data_label = doc.tileset_label
     if doc.has_tiles:
         if doc.tileset_resolved is None or doc.tile_size is None or doc.map_cells is None:
             raise ScrError("tiled screen is missing tileset or map data")
-        tileset_rel = _rel_to_output(doc.tileset_resolved, output_path)
-        lines.append(
-            f'#import palette "{tileset_rel}" as {doc.palette_label} '
-            f"colors={TILESET_COLORS} dither=none;"
-        )
-        lines.append(
-            f'#import tileset "{tileset_rel}" as {doc.tileset_label} '
-            f"tile_w={doc.tile_size} tile_h={doc.tile_size} planes={TILESET_PLANES} "
-            f"match_palette={doc.palette_label};"
-        )
-        lines.append("")
+        shared = registry_shared_tileset(doc)
+        if shared is not None:
+            tile_palette_label, tile_data_label = shared
+            lines.append(f"extern var {tile_palette_label}: int;")
+            lines.append(f"extern var {tile_data_label}: int;")
+            lines.append("")
+        else:
+            tileset_rel = _rel_to_output(doc.tileset_resolved, output_path)
+            if doc.tileset_resolved.suffix.lower() == ".xml":
+                lines.append(
+                    f'#import tileset "{tileset_rel}" as {doc.tileset_label} '
+                    f"tile_w={doc.tile_size} tile_h={doc.tile_size} "
+                    f"planes={TILESET_PLANES};"
+                )
+                tile_palette_label = f"{doc.tileset_label}_palette"
+            else:
+                lines.append(
+                    f'#import palette "{tileset_rel}" as {doc.palette_label} '
+                    f"colors={TILESET_COLORS} dither=none;"
+                )
+                lines.append(
+                    f'#import tileset "{tileset_rel}" as {doc.tileset_label} '
+                    f"tile_w={doc.tile_size} tile_h={doc.tile_size} planes={TILESET_PLANES} "
+                    f"match_palette={doc.palette_label};"
+                )
+            lines.append("")
         flat = _flat_map(doc.map_cells)
         values = ", ".join(str(cell) for cell in flat)
         lines.extend(
@@ -1575,6 +1835,9 @@ def export_has(doc: ScreenDoc, output_path: Path) -> str:
 
     if doc.has_objects:
         seen_extern: set[str] = set()
+        if doc.has_tiles and registry_shared_tileset(doc) is not None:
+            seen_extern.add(tile_palette_label)
+            seen_extern.add(tile_data_label)
         for instance in doc.bob_instances:
             if instance.prefab not in seen_extern:
                 lines.append(f"extern var {instance.prefab}: int;")
@@ -1707,8 +1970,8 @@ def export_has(doc: ScreenDoc, output_path: Path) -> str:
             ]
         )
         tile_call = (
-            f"{tiles_proc}(&{doc.palette_label}, {TILESET_COLORS}, "
-            f"&{doc.tileset_label}, &{doc.map_label}, {doc.tile_size}, "
+            f"{tiles_proc}(&{tile_palette_label}, {TILESET_COLORS}, "
+            f"&{tile_data_label}, &{doc.map_label}, {doc.tile_size}, "
             f"{doc.map_width}, {doc.map_height}, {TILESET_PLANES})"
         )
         if needs_tail:

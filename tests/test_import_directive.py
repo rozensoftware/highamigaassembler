@@ -625,3 +625,119 @@ class TestAssetImportHelpers:
         assert kind == "tilemap"
         assert opts["layer"] == "Ground"
         assert opts["index_size"] == "b"
+
+
+def _write_atlas(folder: Path, stem: str, color: tuple[int, int, int, int], size: int = 16) -> None:
+    from PIL import Image
+
+    sheet = Image.new("RGBA", (size, size), color)
+    sheet.save(folder / f"{stem}.png")
+    (folder / f"{stem}.xml").write_text(
+        '<?xml version="1.0"?>\n'
+        f'<TextureAtlas imagePath="{stem}.png" width="{size}" height="{size}">\n'
+        f'  <sprite n="{stem}_0.png" x="0" y="0" w="{size}" h="{size}"/>\n'
+        "</TextureAtlas>\n",
+        encoding="utf-8",
+    )
+
+
+class TestSharedGamePalette:
+    def test_atlas_and_xml_tileset_share_one_palette(self, tmp_path: Path):
+        _write_atlas(tmp_path, "heroes", (255, 0, 0, 255))
+        _write_atlas(tmp_path, "tiles", (0, 204, 0, 255))
+        src = (
+            '#import atlas "heroes.xml" as heroes planes=5 add_word palette=game;\n'
+            '#import tileset "tiles.xml" as level tile_w=16 tile_h=16 planes=5 palette=game;\n'
+            "code main:\n"
+            "    proc main() -> int {\n"
+            "        var p: int = &game;\n"
+            "        var t: int = &level;\n"
+            "        var b: int = &heroes_heroes_0;\n"
+            "        return p;\n"
+            "    }\n"
+        )
+        mod, asm, gen_dir, _ = _compile(src, tmp_path, tmp_path)
+        labels = set()
+        for asset in mod.asset_imports:
+            labels.update(asset.labels)
+        assert "game" in labels
+        pal = (gen_dir / "game.s").read_text(encoding="utf-8")
+        assert "game:" in pal
+        assert "$F00" in pal
+        assert "$0C0" in pal
+        bob = (gen_dir / "heroes_heroes_0.s").read_text(encoding="utf-8")
+        tiles = (gen_dir / "level.s").read_text(encoding="utf-8")
+        assert "External shared palette: game" in bob
+        assert "Palette omitted" in tiles
+        assert "lea game" in asm
+        assert (gen_dir / "heroes_palette.s").is_file()
+
+    def test_changing_tile_sheet_rebuilds_bob_indices(self, tmp_path: Path):
+        from PIL import Image
+
+        _write_atlas(tmp_path, "heroes", (255, 0, 0, 255))
+        _write_atlas(tmp_path, "tiles", (0, 204, 0, 255))
+        src = (
+            '#import atlas "heroes.xml" as heroes planes=5 palette=game;\n'
+            '#import tileset "tiles.xml" as level tile_w=16 tile_h=16 planes=5 palette=game;\n'
+            "code main:\n"
+            "    proc main() -> int { return &game; }\n"
+        )
+        _compile(src, tmp_path, tmp_path)
+        pal_before = (tmp_path / "gen" / "game.s").read_text(encoding="utf-8")
+        assert "$0C0" in pal_before
+        Image.new("RGBA", (16, 16), (0, 0, 255, 255)).save(tmp_path / "tiles.png")
+        _compile(src, tmp_path, tmp_path)
+        pal = (tmp_path / "gen" / "game.s").read_text(encoding="utf-8")
+        assert "$00F" in pal
+        assert "$0C0" not in pal
+        sidecar = (tmp_path / "gen" / "game.palette.json").read_text(encoding="utf-8")
+        assert "level" in sidecar
+
+    def test_xml_tileset_rejects_mixed_or_rotated_frames(self, tmp_path: Path):
+        from PIL import Image
+
+        sheet = Image.new("RGBA", (32, 16), (10, 20, 30, 255))
+        sheet.save(tmp_path / "bad.png")
+        (tmp_path / "bad.xml").write_text(
+            '<?xml version="1.0"?>\n'
+            '<TextureAtlas imagePath="bad.png" width="32" height="16">\n'
+            '  <sprite n="a.png" x="0" y="0" w="16" h="16"/>\n'
+            '  <sprite n="b.png" x="16" y="0" w="8" h="16"/>\n'
+            "</TextureAtlas>\n",
+            encoding="utf-8",
+        )
+        src = (
+            '#import tileset "bad.xml" as bad tile_w=16 tile_h=16 planes=5;\n'
+            "code main:\n"
+            "    proc main() -> int { return 0; }\n"
+        )
+        with pytest.raises(SyntaxError, match="expected 16x16"):
+            parser.parse(src, base_dir=str(tmp_path), asset_outdir=str(tmp_path / "gen"))
+
+    def test_palette_and_match_palette_conflict(self, tmp_path: Path):
+        png = make_png(tmp_path / "t.png", 16, 16)
+        src = (
+            f'#import tileset "{png.name}" as t tile_w=16 tile_h=16 '
+            "palette=game match_palette=game;\n"
+            "code main:\n"
+            "    proc main() -> int { return 0; }\n"
+        )
+        with pytest.raises(SyntaxError, match="palette="):
+            parser.parse(src, base_dir=str(tmp_path), asset_outdir=str(tmp_path / "gen"))
+
+    def test_xml_tileset_without_shared_palette_still_imports(self, tmp_path: Path):
+        _write_atlas(tmp_path, "tiles", (0, 204, 0, 255))
+        src = (
+            '#import tileset "tiles.xml" as level tile_w=16 tile_h=16 planes=5;\n'
+            "code main:\n"
+            "    proc main() -> int { return &level; }\n"
+        )
+        mod, _asm, gen_dir, _ = _compile(src, tmp_path, tmp_path)
+        labels = set()
+        for asset in mod.asset_imports:
+            labels.update(asset.labels)
+        assert "level" in labels
+        assert "level_palette" in labels
+        tiles = (gen_dir / "level.s").read_text(encoding="utf-8")
+        assert "level_palette:" in tiles

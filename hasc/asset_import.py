@@ -200,8 +200,26 @@ def _normalize_sound_options(options: Dict[str, Any], line_no: int) -> Dict[str,
     return out
 
 
+_PALETTE_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _parse_palette_name(value: Any, line_no: int) -> str:
+    if value is True or value is None:
+        raise SyntaxError(
+            f"Preprocessor error at line {line_no}: palette= needs a label "
+            f"(e.g. palette=game)"
+        )
+    name = str(value).strip()
+    if not _PALETTE_NAME_RE.match(name):
+        raise SyntaxError(
+            f"Preprocessor error at line {line_no}: palette= must be a HAS identifier "
+            f"(got {name!r})"
+        )
+    return name
+
+
 def _normalize_bob_options(options: Dict[str, Any], line_no: int) -> Dict[str, Any]:
-    allowed = {"planes", "dither", "add_word"}
+    allowed = {"planes", "dither", "add_word", "palette"}
     unknown = set(options) - allowed
     if unknown:
         raise SyntaxError(
@@ -212,6 +230,7 @@ def _normalize_bob_options(options: Dict[str, Any], line_no: int) -> Dict[str, A
         "planes": 5,
         "dither": "none",
         "add_word": False,
+        "palette": None,
     }
     if "planes" in options:
         try:
@@ -237,6 +256,8 @@ def _normalize_bob_options(options: Dict[str, Any], line_no: int) -> Dict[str, A
         # Extra empty 16px word so the blitter can shift the BOB to any X
         # (cookie-cut / A shift); planar width becomes ceil16(w)+16.
         out["add_word"] = _parse_bool_opt(options["add_word"], line_no, "add_word")
+    if "palette" in options:
+        out["palette"] = _parse_palette_name(options["palette"], line_no)
     return out
 
 
@@ -402,7 +423,7 @@ def _normalize_atlas_options(options: Dict[str, Any], line_no: int) -> Dict[str,
     """TexturePacker XML atlas → shared-palette BOBs (v1: kind=bob only)."""
     allowed = {
         "kind", "planes", "dither", "add_word", "shared_palette", "dedupe",
-        "restore_original_size", "sprites", "atlas_png",
+        "restore_original_size", "sprites", "atlas_png", "palette",
     }
     unknown = set(options) - allowed
     if unknown:
@@ -420,6 +441,7 @@ def _normalize_atlas_options(options: Dict[str, Any], line_no: int) -> Dict[str,
         "restore_original_size": False,
         "sprites": None,
         "atlas_png": None,
+        "palette": None,
     }
     if "kind" in options:
         k = str(options["kind"]).lower()
@@ -467,6 +489,13 @@ def _normalize_atlas_options(options: Dict[str, Any], line_no: int) -> Dict[str,
         out["sprites"] = names
     if "atlas_png" in options:
         out["atlas_png"] = str(options["atlas_png"])
+    if "palette" in options:
+        out["palette"] = _parse_palette_name(options["palette"], line_no)
+        if not out["shared_palette"]:
+            raise SyntaxError(
+                f"Preprocessor error at line {line_no}: "
+                f"atlas palette= requires shared_palette"
+            )
     return out
 
 
@@ -474,6 +503,7 @@ def _normalize_tileset_options(options: Dict[str, Any], line_no: int) -> Dict[st
     allowed = {
         "tile_w", "tile_h", "tile_width", "tile_height",
         "planes", "dither", "match_palette", "strict_palette",
+        "palette", "atlas_png",
     }
     unknown = set(options) - allowed
     if unknown:
@@ -488,6 +518,8 @@ def _normalize_tileset_options(options: Dict[str, Any], line_no: int) -> Dict[st
         "dither": "none",
         "match_palette": None,
         "strict_palette": False,
+        "palette": None,
+        "atlas_png": None,
     }
     tw = options.get("tile_w", options.get("tile_width"))
     th = options.get("tile_h", options.get("tile_height"))
@@ -529,6 +561,15 @@ def _normalize_tileset_options(options: Dict[str, Any], line_no: int) -> Dict[st
             f"Preprocessor error at line {line_no}: "
             f"tileset strict_palette requires match_palette=<label>"
         )
+    if "atlas_png" in options:
+        out["atlas_png"] = str(options["atlas_png"])
+    if "palette" in options:
+        out["palette"] = _parse_palette_name(options["palette"], line_no)
+        if out["match_palette"]:
+            raise SyntaxError(
+                f"Preprocessor error at line {line_no}: "
+                f"tileset palette= and match_palette= cannot be combined"
+            )
     return out
 
 
@@ -603,6 +644,8 @@ def _tool_mtimes(kind: str) -> List[float]:
     elif kind == "tileset":
         paths.append(tools / "tile_importer.py")
         paths.append(tools / "bob_importer.py")
+        paths.append(tools / "texturepacker_atlas_importer.py")
+        paths.append(tools / "amiga_palette.py")
     elif kind == "tilemap":
         paths.append(tools / "tiled_map_importer.py")
     elif kind == "font":
@@ -901,6 +944,12 @@ def _generate_atlas(
     options: Dict[str, Any],
     outdir: Path,
     force: bool,
+    *,
+    external_palette: Optional[List[int]] = None,
+    external_has_transparent: Optional[bool] = None,
+    palette_label_override: Optional[str] = None,
+    palette_path_override: Optional[Path] = None,
+    write_palette: bool = True,
 ) -> Tuple[Path, List[str]]:
     """
     Run TexturePacker → shared-palette BOBs + master include.
@@ -909,9 +958,9 @@ def _generate_atlas(
     """
     atlas = _load_tool("texturepacker_atlas_importer", "texturepacker_atlas_importer.py")
     outdir.mkdir(parents=True, exist_ok=True)
-    palette_label = _atlas_palette_label(label)
+    palette_label = palette_label_override or _atlas_palette_label(label)
     shared_palette_label = palette_label if options["shared_palette"] else None
-    palette_path = outdir / f"{palette_label}.s"
+    palette_path = palette_path_override or (outdir / f"{palette_label}.s")
     master_path = outdir / f"{label}_atlas.s"
 
     # Quiet the tool's progress prints during compile.
@@ -931,6 +980,8 @@ def _generate_atlas(
             force=force,
             deduplicate_frames=bool(options["dedupe"]),
             shared_palette_label=shared_palette_label,
+            external_palette=external_palette,
+            external_has_transparent=external_has_transparent,
         )
 
         if not results:
@@ -945,10 +996,21 @@ def _generate_atlas(
 
         labels: List[str] = []
         if options["shared_palette"]:
-            atlas.write_shared_palette_file(
-                palette_path, palette_label, shared_palette, int(options["planes"])
-            )
+            if write_palette:
+                atlas.write_shared_palette_file(
+                    palette_path, palette_label, shared_palette, int(options["planes"])
+                )
             labels.append(palette_label)
+            alias = _atlas_palette_label(label)
+            if alias != palette_label:
+                labels.append(alias)
+                alias_path = outdir / f"{alias}.s"
+                alias_path.write_text(
+                    f"; Alias of shared palette {palette_label}\n"
+                    f"\tXDEF\t{alias}\n"
+                    f"{alias}\tEQU\t{palette_label}\n",
+                    encoding="utf-8",
+                )
 
         atlas.write_master_include(
             results,
@@ -956,6 +1018,14 @@ def _generate_atlas(
             atlas_name=xml_path.stem,
             shared_palette_file=palette_path if options["shared_palette"] else None,
         )
+        if options["shared_palette"] and palette_label_override:
+            alias = _atlas_palette_label(label)
+            if alias != palette_label:
+                master_text = master_path.read_text(encoding="utf-8")
+                master_path.write_text(
+                    master_text + f'\tINCLUDE\t"{alias}.s"\n',
+                    encoding="utf-8",
+                )
         labels.extend(frame_labels)
     return master_path, labels
 
@@ -1022,6 +1092,23 @@ def _resolve_match_palette_asm(
     )
 
 
+def _tileset_images(
+    source_path: Path,
+    options: Dict[str, Any],
+    atlas_png: Optional[Path],
+) -> List[Any]:
+    tile = _load_tool("tile_importer", "tile_importer.py")
+    tile_w = int(options["tile_w"])
+    tile_h = int(options["tile_h"])
+    if source_path.suffix.lower() == ".xml":
+        if atlas_png is None:
+            raise ValueError("tileset XML is missing its companion PNG")
+        return tile.load_xml_tileset_images(
+            str(source_path), str(atlas_png), tile_w, tile_h
+        )
+    return tile.split_grid_image(str(source_path), tile_w, tile_h)
+
+
 def _generate_tileset(
     source_path: Path,
     label: str,
@@ -1029,30 +1116,70 @@ def _generate_tileset(
     gen_path: Path,
     outdir: Path,
     line_no: int,
-) -> None:
+    *,
+    atlas_png: Optional[Path] = None,
+    external_palette: Optional[List[int]] = None,
+    external_has_transparent: Optional[bool] = None,
+    palette_label: Optional[str] = None,
+) -> List[str]:
     tile = _load_tool("tile_importer", "tile_importer.py")
+    atlas = _load_tool("texturepacker_atlas_importer", "texturepacker_atlas_importer.py")
     match_path = None
     match_label = None
     omit_palette = False
+    labels = [label]
+    planes = int(options["planes"])
+    tile_w = int(options["tile_w"])
+    tile_h = int(options["tile_h"])
+    xml_source = source_path.suffix.lower() == ".xml"
+
     if options.get("match_palette"):
         match_path_p, match_label = _resolve_match_palette_asm(
             str(options["match_palette"]), outdir, line_no
         )
         match_path = str(match_path_p)
         omit_palette = True
+
     try:
-        asm = tile.export_tileset_asm(
-            str(source_path),
-            label,
-            tile_width=int(options["tile_w"]),
-            tile_height=int(options["tile_h"]),
-            planes=int(options["planes"]),
-            use_dither=(options["dither"] == "fs"),
-            match_bob_palette_from_asm=match_path,
-            match_bob_palette_label=match_label,
-            strict_palette_match=bool(options["strict_palette"]),
-            omit_palette=omit_palette,
-        )
+        if xml_source or external_palette is not None:
+            images = _tileset_images(source_path, options, atlas_png)
+            if external_palette is not None:
+                shared = list(external_palette)
+                has_t = bool(external_has_transparent)
+                omit_palette = True
+            else:
+                shared, has_t = atlas.build_shared_palette(
+                    images, planes, options["dither"] == "fs"
+                )
+            indexed = tile.index_images_with_palette(images, shared, has_t, planes)
+            asm = tile.export_indexed_tiles_asm(
+                indexed,
+                label,
+                tile_w,
+                tile_h,
+                planes,
+                source_name=source_path.name,
+                palette_words=tile.palette_rgb_to_words(shared, planes),
+                omit_palette=omit_palette,
+                palette_note=palette_label or match_label,
+            )
+            if not omit_palette:
+                labels.append(f"{label}_palette")
+        else:
+            asm = tile.export_tileset_asm(
+                str(source_path),
+                label,
+                tile_width=tile_w,
+                tile_height=tile_h,
+                planes=planes,
+                use_dither=(options["dither"] == "fs"),
+                match_bob_palette_from_asm=match_path,
+                match_bob_palette_label=match_label,
+                strict_palette_match=bool(options["strict_palette"]),
+                omit_palette=omit_palette,
+            )
+            if not omit_palette:
+                labels.append(f"{label}_palette")
     except ValueError as exc:
         raise SyntaxError(
             f"Preprocessor error at line {line_no}: #import tileset: {exc}"
@@ -1062,6 +1189,7 @@ def _generate_tileset(
         f"; Auto-generated by #import tileset as {label}\n{asm}\n",
         encoding="utf-8",
     )
+    return labels
 
 
 def _generate_tilemap(
@@ -1167,6 +1295,13 @@ def process_import(
         fingerprint = _fingerprint(
             kind, label, {**norm, "_atlas_png": atlas_png.name}, str(source_path)
         )
+    elif kind == "tileset" and source_path.suffix.lower() == ".xml":
+        atlas_png = _resolve_atlas_png(source_path, norm, current_dir, line_no)
+        extra_sources.append(atlas_png)
+        gen_path = outdir / f"{label}.s"
+        fingerprint = _fingerprint(
+            kind, label, {**norm, "_atlas_png": atlas_png.name}, str(source_path)
+        )
     elif kind == "tilemap":
         if source_path.suffix.lower() not in (".tmx", ".json"):
             raise SyntaxError(
@@ -1235,6 +1370,22 @@ def process_import(
             # Palette may not exist yet on first parse of a bad order; still try generate.
             pass
 
+    if norm.get("palette"):
+        deferred = dict(norm)
+        deferred["_deferred"] = True
+        deferred["_line_no"] = line_no
+        deferred["_outdir"] = str(outdir.resolve())
+        if atlas_png is not None:
+            deferred["_atlas_png"] = str(Path(atlas_png).resolve())
+        return AssetImport(
+            kind=kind,
+            source_path=str(source_path.resolve()),
+            label=label,
+            options=deferred,
+            gen_path=str(gen_path.resolve()),
+            labels=[],
+        )
+
     fresh = (not force) and _cache_is_fresh(gen_path, source_path, kind, fingerprint)
     if fresh and extra_sources:
         try:
@@ -1276,8 +1427,15 @@ def process_import(
             _generate_palette(source_path, label, norm, gen_path)
             labels = [label]
         elif kind == "tileset":
-            _generate_tileset(source_path, label, norm, gen_path, outdir, line_no)
-            labels = [label]
+            labels = _generate_tileset(
+                source_path,
+                label,
+                norm,
+                gen_path,
+                outdir,
+                line_no,
+                atlas_png=atlas_png,
+            )
         elif kind == "tilemap":
             labels = _generate_tilemap(source_path, label, norm, gen_path, line_no)
         elif kind == "font":
@@ -1308,6 +1466,309 @@ def process_import(
         gen_path=str(gen_path.resolve()),
         labels=labels,
     )
+
+
+def _public_options(options: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: v for k, v in options.items() if not str(k).startswith("_")}
+
+
+def _collect_member_images(asset: AssetImport) -> List[Any]:
+    source = Path(asset.source_path)
+    options = asset.options
+    if asset.kind == "atlas":
+        atlas = _load_tool("texturepacker_atlas_importer", "texturepacker_atlas_importer.py")
+        png = options.get("_atlas_png")
+        return atlas.collect_atlas_images(
+            str(source),
+            atlas_png_override=str(png) if png else None,
+            restore_original_size=bool(options.get("restore_original_size")),
+            only_sprites=options.get("sprites"),
+        )
+    if asset.kind == "bob":
+        from PIL import Image
+
+        with Image.open(str(source)) as img:
+            return [img.convert("RGBA")]
+    if asset.kind == "tileset":
+        png = options.get("_atlas_png")
+        return _tileset_images(source, options, Path(png) if png else None)
+    raise SyntaxError(
+        f"Preprocessor error: palette= is not supported for #import {asset.kind}"
+    )
+
+
+def _generate_bob_with_palette(
+    source_path: Path,
+    label: str,
+    options: Dict[str, Any],
+    gen_path: Path,
+    shared_palette: List[int],
+    has_transparent: bool,
+    palette_label: str,
+) -> List[str]:
+    bob = _load_tool("bob_importer", "bob_importer.py")
+    atlas = _load_tool("texturepacker_atlas_importer", "texturepacker_atlas_importer.py")
+    from PIL import Image
+
+    with Image.open(str(source_path)) as img:
+        rgba = img.convert("RGBA")
+    indices = atlas.quantize_sprite_with_palette(
+        rgba, shared_palette, has_transparent, int(options["planes"])
+    )
+    asm = bob.export_bob_asm_from_quantized(
+        source_path.name,
+        label,
+        indices,
+        shared_palette,
+        has_transparent,
+        planes=int(options["planes"]),
+        add_word=bool(options["add_word"]),
+        shared_palette_label=palette_label,
+    )
+    gen_path.parent.mkdir(parents=True, exist_ok=True)
+    gen_path.write_text(
+        f"; Auto-generated by #import bob as {label}\n{asm}\n",
+        encoding="utf-8",
+    )
+    return [label, palette_label, f"{label}_palette"]
+
+
+def _group_fingerprint(name: str, members: List[AssetImport]) -> str:
+    payload = {
+        "palette": name,
+        "members": [
+            {
+                "kind": m.kind,
+                "label": m.label,
+                "source": m.source_path,
+                "options": _public_options(m.options),
+                "png": m.options.get("_atlas_png"),
+            }
+            for m in members
+        ],
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()[:16]
+
+
+def _group_cache_fresh(
+    name: str,
+    members: List[AssetImport],
+    outdir: Path,
+    fingerprint: str,
+    force: bool,
+) -> bool:
+    if force:
+        return False
+    palette_path = outdir / f"{name}.s"
+    sidecar = outdir / f"{name}.palette.json"
+    if not palette_path.is_file() or not sidecar.is_file():
+        return False
+    try:
+        data = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    if data.get("fingerprint") != fingerprint:
+        return False
+    try:
+        pal_mtime = palette_path.stat().st_mtime
+    except OSError:
+        return False
+    for member in members:
+        gen = Path(member.gen_path)
+        if not gen.is_file():
+            return False
+        try:
+            gen_mtime = gen.stat().st_mtime
+            if gen_mtime < Path(member.source_path).stat().st_mtime:
+                return False
+            png = member.options.get("_atlas_png")
+            if png and gen_mtime < Path(str(png)).stat().st_mtime:
+                return False
+            if gen_mtime < pal_mtime:
+                return False
+        except OSError:
+            return False
+        for tm in _tool_mtimes(member.kind):
+            if gen_mtime < tm:
+                return False
+    return True
+
+
+def finalize_shared_palettes(
+    imports: List[Any],
+    *,
+    asset_outdir: str,
+    force: bool = False,
+) -> None:
+    """Generate deferred palette=<name> imports after the whole unit is parsed."""
+    groups: Dict[str, List[Any]] = {}
+    for asset in imports:
+        options = getattr(asset, "options", None) or {}
+        name = options.get("palette")
+        if name and options.get("_deferred"):
+            groups.setdefault(str(name), []).append(asset)
+    if not groups:
+        return
+
+    outdir = Path(asset_outdir)
+    if not outdir.is_absolute():
+        outdir = Path(os.getcwd()) / outdir
+    outdir.mkdir(parents=True, exist_ok=True)
+    _ensure_pillow()
+
+    occupied = set()
+    for asset in imports:
+        occupied.add(asset.label)
+        for lab in getattr(asset, "labels", None) or []:
+            occupied.add(lab)
+
+    atlas = _load_tool("texturepacker_atlas_importer", "texturepacker_atlas_importer.py")
+
+    for name, members in groups.items():
+        line_no = int(members[0].options.get("_line_no") or 0)
+        member_ids = {id(m) for m in members}
+        other_symbols = set()
+        for asset in imports:
+            if id(asset) in member_ids:
+                continue
+            other_symbols.add(asset.label)
+            other_symbols.update(getattr(asset, "labels", None) or [])
+        if name in other_symbols or name in {m.label for m in members}:
+            raise SyntaxError(
+                f"Preprocessor error at line {line_no}: "
+                f"palette={name} collides with another import symbol"
+            )
+        planes_set = {int(m.options.get("planes") or 5) for m in members}
+        if len(planes_set) != 1:
+            raise SyntaxError(
+                f"Preprocessor error at line {line_no}: "
+                f"palette={name} members must use the same planes="
+            )
+        planes = planes_set.pop()
+        use_dither = any(m.options.get("dither") == "fs" for m in members)
+        fingerprint = _group_fingerprint(name, members)
+        palette_path = outdir / f"{name}.s"
+
+        if _group_cache_fresh(name, members, outdir, fingerprint, force):
+            labels_written = False
+            for member in members:
+                labels = _read_cached_labels(Path(member.gen_path))
+                if not labels_written:
+                    if name not in labels:
+                        labels = [name] + labels
+                    labels_written = True
+                member.labels = labels
+                member.options = _public_options(member.options)
+            continue
+
+        images: List[Any] = []
+        try:
+            for member in members:
+                images.extend(_collect_member_images(member))
+        except (ValueError, FileNotFoundError, RuntimeError) as exc:
+            raise SyntaxError(
+                f"Preprocessor error at line {line_no}: palette={name}: {exc}"
+            ) from exc
+        if not images:
+            raise SyntaxError(
+                f"Preprocessor error at line {line_no}: palette={name} has no pixels"
+            )
+
+        shared_palette, has_transparent = atlas.build_shared_palette(
+            images, planes, use_dither
+        )
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            atlas.write_shared_palette_file(
+                palette_path, name, shared_palette, planes
+            )
+
+        palette_registered = False
+        for member in members:
+            member_line = int(member.options.get("_line_no") or line_no)
+            source = Path(member.source_path)
+            gen_path = Path(member.gen_path)
+            public = _public_options(member.options)
+            try:
+                if member.kind == "atlas":
+                    png = Path(str(member.options["_atlas_png"]))
+                    master, labels = _generate_atlas(
+                        source,
+                        png,
+                        member.label,
+                        public,
+                        outdir,
+                        force=True,
+                        external_palette=shared_palette,
+                        external_has_transparent=has_transparent,
+                        palette_label_override=name,
+                        palette_path_override=palette_path,
+                        write_palette=False,
+                    )
+                    member.gen_path = str(master.resolve())
+                elif member.kind == "bob":
+                    labels = _generate_bob_with_palette(
+                        source,
+                        member.label,
+                        public,
+                        gen_path,
+                        shared_palette,
+                        has_transparent,
+                        name,
+                    )
+                elif member.kind == "tileset":
+                    png = member.options.get("_atlas_png")
+                    labels = _generate_tileset(
+                        source,
+                        member.label,
+                        public,
+                        gen_path,
+                        outdir,
+                        member_line,
+                        atlas_png=Path(str(png)) if png else None,
+                        external_palette=shared_palette,
+                        external_has_transparent=has_transparent,
+                        palette_label=name,
+                    )
+                else:
+                    raise SyntaxError(
+                        f"Preprocessor error at line {member_line}: "
+                        f"palette= is not supported for #import {member.kind}"
+                    )
+            except RuntimeError as exc:
+                raise SyntaxError(
+                    f"Preprocessor error at line {member_line}: {exc}"
+                ) from exc
+
+            if not palette_registered:
+                if name not in labels:
+                    labels = [name] + list(labels)
+                palette_registered = True
+            elif name in labels:
+                labels = [lab for lab in labels if lab != name]
+            member.labels = labels
+            member.options = public
+            member_fp = _fingerprint(
+                member.kind,
+                member.label,
+                {**public, "_group": fingerprint},
+                member.source_path,
+            )
+            _write_cache_meta_full(
+                Path(member.gen_path), member_fp, member.kind, member.label, labels
+            )
+
+        sidecar = {
+            "fingerprint": fingerprint,
+            "palette": name,
+            "planes": planes,
+            "members": [m.label for m in members],
+        }
+        (outdir / f"{name}.palette.json").write_text(
+            json.dumps(sidecar, indent=2) + "\n", encoding="utf-8"
+        )
 
 
 def include_path_for_output(gen_path: str, output_path: Optional[str] = None) -> str:

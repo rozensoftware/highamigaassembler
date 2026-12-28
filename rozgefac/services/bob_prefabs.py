@@ -148,6 +148,8 @@ def list_bob_prefabs(
     for entry in registry.entries:
         options = parse_options_string(entry.options)
         planes = int(options.get("planes", 5) or 5)
+        named_palette = options.get("palette")
+        named_palette = str(named_palette).strip() if named_palette else ""
         if entry.kind == "bob":
             prefabs.append(
                 BobPrefab(
@@ -155,7 +157,7 @@ def list_bob_prefabs(
                     label=entry.label,
                     source_path=entry.path.replace("\\", "/"),
                     planes=planes,
-                    palette_label=f"{entry.label}_palette",
+                    palette_label=named_palette or f"{entry.label}_palette",
                 )
             )
             continue
@@ -174,7 +176,10 @@ def list_bob_prefabs(
             if not _sprite_allowed(name, sprites_opt):
                 continue
             label = atlas_frame_label(name, entry.label)
-            palette = f"{entry.label}_palette" if shared else f"{label}_palette"
+            if named_palette:
+                palette = named_palette
+            else:
+                palette = f"{entry.label}_palette" if shared else f"{label}_palette"
             prefabs.append(
                 BobPrefab(
                     kind="atlas",

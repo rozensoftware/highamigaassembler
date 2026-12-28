@@ -4,6 +4,22 @@ All notable changes to the HAS (High Assembler) project will be documented in th
 
 ## [Unreleased]
 
+### Added
+
+- **Shared BOB and tile palette**: `#import bob`, `#import atlas`, and
+  `#import tileset` accept `palette=<name>`. Imports with the same name wait
+  until the translation unit is parsed, then build one Amiga palette and
+  re-index every member. `#import tileset` also accepts a TexturePacker XML
+  whose frames are uniform 16 or 32 pixel tiles in XML order. RozGEfAC writes
+  `palette=game` on new bob, atlas, and tileset imports. A `.scr` `TILESET`
+  may be that XML; the Screen editor paints cropped frames, and a tiled
+  screen whose tileset joins `palette=game` loads `&game`.
+- **RozGEfAC Find**: **Edit → Find…** (Ctrl+F) searches the open text editor
+  or, when **Search in all text files in the project** is checked, project
+  text files. A selected phrase is copied into the dialog. **Next** or **F3**
+  continues and wraps. The bottom **Search Results** dock lists every match;
+  click a row to open that file and select the phrase.
+
 ### Fixed
 
 - **Centered BOB Spot**: `BobSpotX` uses the visible frame width, not the

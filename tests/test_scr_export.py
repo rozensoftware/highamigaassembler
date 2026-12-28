@@ -862,3 +862,132 @@ def test_format3_anim_export_compiles_on_both_cpus(tmp_path, cpu):
         tmp_path / "build" / "screens" / "screen_dispatch.has",
     ):
         _compile_has(src, tmp_path, cpu)
+
+
+def _write_xml_tileset(folder: Path, stem: str = "tiles", tile: int = 16, count: int = 2) -> Path:
+    sheet = Image.new("RGBA", (tile * count, tile), (0, 0, 0, 0))
+    for index in range(count):
+        color = (0, 180, 40, 255) if index == 0 else (20, 40, 200, 255)
+        tile_img = Image.new("RGBA", (tile, tile), color)
+        sheet.paste(tile_img, (index * tile, 0))
+    sheet.save(folder / f"{stem}.png")
+    sprites = "\n".join(
+        f'  <sprite n="tile_{index}.png" x="{index * tile}" y="0" w="{tile}" h="{tile}"/>'
+        for index in range(count)
+    )
+    xml = folder / f"{stem}.xml"
+    xml.write_text(
+        '<?xml version="1.0"?>\n'
+        f'<TextureAtlas imagePath="{stem}.png" width="{tile * count}" height="{tile}">\n'
+        f"{sprites}\n"
+        "</TextureAtlas>\n",
+        encoding="utf-8",
+    )
+    return xml
+
+
+def _xml_maze_body(tile: int = 16) -> str:
+    cols = 320 // tile
+    height = 256 // tile
+    rows = [" ".join("0" for _ in range(cols)) for _ in range(height)]
+    rows[0] = " ".join(["1"] + ["0"] * (cols - 1))
+    return (
+        "SCREEN maze\n"
+        "FORMAT 2\n"
+        "MODE 320x256x32\n"
+        "BACKGROUND COLOR 0\n"
+        'TILESET "tiles.xml"\n'
+        f"TILE {tile}\n"
+        "MAP\n"
+        + "\n".join(rows)
+        + "\n"
+    )
+
+
+def test_xml_tileset_parse_counts_frames_in_xml_order(tmp_path):
+    _write_xml_tileset(tmp_path)
+    path = _write_scr(tmp_path / "maze.scr", _xml_maze_body())
+    doc = load_scr(path)
+    assert doc.tileset_tile_count == 2
+    assert doc.map_cells is not None
+    assert doc.map_cells[0][0] == 1
+
+
+def test_xml_tileset_rejects_mixed_frame_sizes(tmp_path):
+    Image.new("RGBA", (32, 16), (10, 20, 30, 255)).save(tmp_path / "tiles.png")
+    (tmp_path / "tiles.xml").write_text(
+        '<?xml version="1.0"?>\n'
+        '<TextureAtlas imagePath="tiles.png" width="32" height="16">\n'
+        '  <sprite n="a.png" x="0" y="0" w="16" h="16"/>\n'
+        '  <sprite n="b.png" x="16" y="0" w="8" h="16"/>\n'
+        "</TextureAtlas>\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ScrError, match="expected 16x16"):
+        load_scr(_write_scr(tmp_path / "maze.scr", _xml_maze_body()))
+
+
+def test_xml_tileset_export_imports_private_palette(tmp_path):
+    _write_xml_tileset(tmp_path)
+    path = _write_scr(tmp_path / "maze.scr", _xml_maze_body())
+    text = export_has(load_scr(path), tmp_path / "maze.has")
+    assert '#import tileset "' in text
+    assert "tiles.xml" in text
+    assert '#import palette "' not in text
+    assert "ScrShowTiles(&scr_maze_tiles_palette, 32, &scr_maze_tiles," in text
+
+
+def test_shared_palette_screen_export_uses_registry_symbols(tmp_path):
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    Image.new("RGBA", (16, 16), (255, 0, 0, 255)).save(assets / "heroes.png")
+    (assets / "heroes.xml").write_text(
+        '<?xml version="1.0"?>\n'
+        '<TextureAtlas imagePath="heroes.png" width="16" height="16">\n'
+        '  <sprite n="hero.png" x="0" y="0" w="16" h="16"/>\n'
+        "</TextureAtlas>\n",
+        encoding="utf-8",
+    )
+    _write_xml_tileset(assets)
+    (tmp_path / "rozgefac_assets.has").write_text(
+        '#import atlas "assets/heroes.xml" as heroes planes=5 palette=game;\n'
+        '#import tileset "assets/tiles.xml" as level tile_w=16 tile_h=16 planes=5 palette=game;\n',
+        encoding="utf-8",
+    )
+    body = (
+        "SCREEN room\n"
+        "FORMAT 3\n"
+        "MODE 320x256x32\n"
+        "BACKGROUND COLOR 0\n"
+        "DOUBLEBUFFER yes\n"
+        'BOB player PREFAB heroes_hero FROM "heroes.xml" FRAME hero.png X 16 Y 16\n'
+        'TILESET "tiles.xml"\n'
+        "TILE 16\n"
+        "MAP\n"
+        + "\n".join(
+            [" ".join(["1"] + ["0"] * 19)]
+            + [" ".join("0" for _ in range(20)) for _ in range(15)]
+        )
+        + "\n"
+    )
+    path = _write_scr(assets / "room.scr", body)
+    text = export_has(load_scr(path), tmp_path / "build" / "screens" / "room.has")
+    assert "extern var game: int;" in text
+    assert "extern var level: int;" in text
+    assert "extern var heroes_hero: int;" in text
+    assert '#import palette "' not in text
+    assert '#import tileset "' not in text
+    assert "ScrShowTiles(&game, 32, &level," in text
+    words = __import__("tools.scr_export", fromlist=["shared_palette_words"]).shared_palette_words(
+        tmp_path, "game"
+    )
+    assert 0xF00 in words
+    assert any((word & 0x0F0) >= 0x0A0 for word in words)
+
+
+def test_png_tileset_export_keeps_local_palette_import(tmp_path):
+    _write_tileset(tmp_path / "tiles.png")
+    path = _write_scr(tmp_path / "maze.scr", _maze_body())
+    text = export_has(load_scr(path), tmp_path / "maze.has")
+    assert '#import palette "' in text
+    assert "match_palette=scr_maze_pal" in text

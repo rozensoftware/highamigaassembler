@@ -64,6 +64,7 @@ class MainWindow(QMainWindow):
         self.statusBar().addWidget(self._status, 1)
 
         self._menus: Dict[str, object] = {}
+        self._plugin_actions: Dict[str, QAction] = {}
         self._build_menus()
 
     def _build_menus(self) -> None:
@@ -290,9 +291,13 @@ class MainWindow(QMainWindow):
         """Place Build Log and Terminal side by side on the bottom dock row."""
         build = self._docks.get("build_log")
         term = self._docks.get("terminal")
+        results = self._docks.get("search_results")
         if build is None or term is None:
             return
         self.splitDockWidget(build, term, Qt.Orientation.Horizontal)
+        if results is not None:
+            self.tabifyDockWidget(build, results)
+            build.raise_()
         self.resizeDocks([build, term], [640, 640], Qt.Orientation.Horizontal)
         self.resizeDocks([build, term], [220, 220], Qt.Orientation.Vertical)
 
@@ -311,9 +316,45 @@ class MainWindow(QMainWindow):
             action.setShortcut(QKeySequence(contrib.shortcut))
         action.triggered.connect(contrib.callback)
         menu.addAction(action)
+        self._plugin_actions[contrib.id] = action
         if contrib.toolbar:
             tb = self.addToolBar(contrib.menu)
             tb.addAction(action)
+
+    def plugin_action(self, action_id: str) -> Optional[QAction]:
+        return self._plugin_actions.get(action_id)
+
+    def current_document(self):
+        return self._tabs.currentWidget()
+
+    def iter_document_widgets(self):
+        for i in range(self._tabs.count()):
+            widget = self._tabs.widget(i)
+            if widget is not None:
+                yield widget
+
+    def widget_for_path(self, path: str):
+        key = str(Path(path).resolve()) if Path(path).exists() else str(path)
+        idx = self._open_paths.get(key)
+        if idx is None:
+            # Untitled or not-yet-resolved tabs may only match by widget.path.
+            for widget in self.iter_document_widgets():
+                widget_path = getattr(widget, "path", None)
+                if widget_path is None:
+                    continue
+                try:
+                    if str(Path(widget_path).resolve()) == key or str(widget_path) == str(path):
+                        return widget
+                except OSError:
+                    if str(widget_path) == str(path):
+                        return widget
+            return None
+        return self._tabs.widget(idx)
+
+    def activate_document(self, widget) -> None:
+        idx = self._tabs.indexOf(widget)
+        if idx >= 0:
+            self._tabs.setCurrentIndex(idx)
 
     def open_document(self, path: str) -> None:
         path_obj = Path(path).resolve()

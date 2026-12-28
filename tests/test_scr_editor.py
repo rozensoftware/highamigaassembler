@@ -195,6 +195,26 @@ def test_write_configured_maze_screen(tmp_path: Path):
     assert doc.tile_size == 16
     assert doc.tileset_path == "tiles.png"
     assert (tmp_path / "assets" / "tiles.png").is_file()
+
+
+def test_write_configured_xml_tileset_copies_companion_png(tmp_path: Path):
+    from rozgefac.ui.new_screen_dialog import write_configured_screen
+
+    _write_xml_tiles(tmp_path)
+    dest = write_configured_screen(
+        tmp_path,
+        name="xml_room",
+        mode="320x256x32",
+        background_kind="color",
+        color_text="0",
+        tileset_path=str(tmp_path / "tiles.xml"),
+        tile_size=16,
+    )
+    doc = load_scr(dest)
+    assert doc.tileset_path == "tiles.xml"
+    assert (tmp_path / "assets" / "tiles.xml").is_file()
+    assert (tmp_path / "assets" / "tiles.png").is_file()
+    assert doc.tileset_tile_count == 2
     assert doc.map_cells is not None
     assert doc.map_cells[0][0] == 0
     assert len(doc.map_cells) == 16
@@ -1085,5 +1105,102 @@ def test_bob_properties_open_on_right_click_only(qapp, tmp_path: Path):
         qapp.sendEvent(editor._canvas, event)
         assert opened == ["hero", "hero"]
         assert editor.selection_text() == "Selected: BOB hero"
+    finally:
+        window.close()
+
+
+def _write_xml_tiles(folder: Path) -> None:
+    from PIL import Image
+
+    sheet = Image.new("RGBA", (32, 16), (0, 180, 40, 255))
+    sheet.paste(Image.new("RGBA", (16, 16), (20, 40, 200, 255)), (16, 0))
+    sheet.save(folder / "tiles.png")
+    (folder / "tiles.xml").write_text(
+        '<?xml version="1.0"?>\n'
+        '<TextureAtlas imagePath="tiles.png" width="32" height="16">\n'
+        '  <sprite n="grass.png" x="0" y="0" w="16" h="16"/>\n'
+        '  <sprite n="water.png" x="16" y="0" w="16" h="16"/>\n'
+        "</TextureAtlas>\n",
+        encoding="utf-8",
+    )
+
+
+def test_xml_tileset_paints_frames_in_xml_order(qapp, tmp_path: Path):
+    from rozgefac.app import AppCore
+    from rozgefac.plugins.builtin_scr_editor.editor import ScrEditor
+
+    _write_xml_tiles(tmp_path)
+    cols = 20
+    rows = [" ".join("0" for _ in range(cols)) for _ in range(16)]
+    dest = tmp_path / "maze.scr"
+    dest.write_text(
+        "SCREEN maze\nFORMAT 2\nMODE 320x256x32\nBACKGROUND COLOR 0\n"
+        'TILESET "tiles.xml"\nTILE 16\nMAP\n' + "\n".join(rows) + "\n",
+        encoding="utf-8",
+    )
+
+    core = AppCore()
+    window = core.bootstrap(qapp)
+    try:
+        window.open_document(str(dest))
+        editor = window._tabs.currentWidget()
+        assert isinstance(editor, ScrEditor)
+        assert editor._palette.count() == 2
+        assert len(editor._tile_frames) == 2
+        editor.paint_cell(0, 0, 2)
+        assert editor.save()
+        doc = load_scr(dest)
+        assert doc.map_cells is not None
+        assert doc.map_cells[0][0] == 2
+        assert doc.tileset_path == "tiles.xml"
+    finally:
+        window.close()
+
+
+def test_shared_palette_preview_includes_bob_and_tile_colors(qapp, tmp_path: Path):
+    from PIL import Image
+
+    from rozgefac.app import AppCore
+    from rozgefac.plugins.builtin_scr_editor.editor import ScrEditor
+
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    _write_xml_tiles(assets)
+    Image.new("RGBA", (16, 16), (255, 0, 0, 255)).save(assets / "heroes.png")
+    (assets / "heroes.xml").write_text(
+        '<?xml version="1.0"?>\n'
+        '<TextureAtlas imagePath="heroes.png" width="16" height="16">\n'
+        '  <sprite n="hero.png" x="0" y="0" w="16" h="16"/>\n'
+        "</TextureAtlas>\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "rozgefac_assets.has").write_text(
+        '#import atlas "assets/heroes.xml" as heroes planes=5 palette=game;\n'
+        '#import tileset "assets/tiles.xml" as level tile_w=16 tile_h=16 planes=5 palette=game;\n',
+        encoding="utf-8",
+    )
+    cols = 20
+    rows = [" ".join("0" for _ in range(cols)) for _ in range(16)]
+    dest = assets / "room.scr"
+    dest.write_text(
+        "SCREEN room\nFORMAT 3\nMODE 320x256x32\nBACKGROUND COLOR 0\n"
+        "DOUBLEBUFFER yes\n"
+        'BOB player PREFAB heroes_hero FROM "heroes.xml" FRAME hero.png X 16 Y 16\n'
+        'TILESET "tiles.xml"\nTILE 16\nMAP\n' + "\n".join(rows) + "\n",
+        encoding="utf-8",
+    )
+
+    core = AppCore()
+    window = core.bootstrap(qapp)
+    try:
+        core.open_project_dir(tmp_path)
+        window.open_document(str(dest))
+        editor = window._tabs.currentWidget()
+        assert isinstance(editor, ScrEditor)
+        assert editor._shared_palette_name() == "game"
+        words = editor._active_palette_words()
+        assert 0xF00 in words
+        assert any((word & 0x0F0) >= 0x0A0 for word in words)
+        assert "shared game palette" in editor._bob_warning.text()
     finally:
         window.close()

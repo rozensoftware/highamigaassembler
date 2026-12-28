@@ -59,6 +59,8 @@ python3 tools/sprite_strip_importer.py explosion.png 32 --label-prefix expl --ou
 #import atlas "walk.xml" as walk planes=5 add_word shared_palette;
 // → walk_palette, walk_<frame_stem>, master INCLUDE walk_atlas.s
 #import tileset "tiles.png" as level_tiles tile_w=16 tile_h=16 planes=5 match_palette=walk_palette;
+#import atlas "heroes.xml" as heroes planes=5 palette=game;
+#import tileset "tiles.xml" as level tile_w=16 tile_h=16 planes=5 palette=game;
 #import tilemap "level.tmx" as level_map layer=Ground;
 #import tilemap "level.tmx" as level_map layers=all;   // multi-layer (not with layer=)
 ```
@@ -69,14 +71,17 @@ Assemble with vasm `-I build -I build/gen` so atlas masters can `INCLUDE` siblin
 Use `&label` with `CreateBob` / `LoadPalette` / `CreateSprite` / `DrawTilemap*` (`lib/tilemap.s`).
 Import the palette source **before** a tileset that uses `match_palette=`.
 `match_palette=` treats dest index 0 as transparent (src 0→0; opaque colours remap to 1..n-1 only).
+`palette=<name>` merges pixels from every `bob`, `atlas`, and `tileset` import
+that uses that name, then re-indexes those assets. It is not a remap onto an
+already written palette. Do not combine `palette=` with `match_palette=`.
 
 | Kind | Constraints |
 |------|-------------|
-| `bob` | `planes=1..5`; `add_word` adds +16px for blitter X-shift; `dither=none\|fs` |
+| `bob` | `planes=1..5`; `add_word` adds +16px for blitter X-shift; `dither=none\|fs`; optional `palette=<name>` |
 | `palette` | `colors=2..32` (typical 16/32) or `planes=`; `dither=none\|fs\|ordered` |
 | `sprite` | PNG width **must be 16**; fixed 2 planes / 4 colours |
-| `atlas` | TexturePacker XML; `kind=bob` only; `shared_palette` (default), `dedupe`, `sprites=a,b`, `atlas_png=` |
-| `tileset` | PNG; `tile_w`/`tile_h` **8\|16\|32**, `planes`, `dither=none\|fs`, `match_palette=<label>`, `strict_palette` |
+| `atlas` | TexturePacker XML; `kind=bob` only; `shared_palette` (default), `dedupe`, `sprites=a,b`, `atlas_png=`, optional `palette=<name>` |
+| `tileset` | PNG grid or TexturePacker XML; `tile_w`/`tile_h` **8\|16\|32**, `planes`, `dither=none\|fs`, `match_palette=<label>`, `strict_palette`, `palette=<name>`, `atlas_png=` |
 | `tilemap` | Tiled `.tmx`/`.json`; `layer=` **or** `layers=all\|A,B` (mutually exclusive); `allow_flip`, `index_size=b\|w`, `firstgid=`, optional `tileset=` |
 
 ### Usage examples

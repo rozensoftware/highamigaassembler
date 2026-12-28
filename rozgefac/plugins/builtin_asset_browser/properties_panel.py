@@ -23,7 +23,9 @@ from PySide6.QtWidgets import (
 from rozgefac.core.plugin_api import HostAPI
 from rozgefac.services.asset_registry import (
     IMPORT_KINDS,
+    ensure_atlas_companion_png,
     load_registry,
+    parse_options_string,
     project_relative,
     reload_open_assets_has,
     sanitize_label,
@@ -306,6 +308,19 @@ class PropertiesPanel(QWidget):
             QMessageBox.warning(self, "Properties", option_error)
             return
         options = self._prop_opts.to_options_string()
+        if (
+            kind in {"atlas", "tileset"}
+            and self._selected is not None
+            and self._selected.suffix.lower() == ".xml"
+        ):
+            opts = parse_options_string(options or "")
+            atlas_png = opts.get("atlas_png")
+            ensure_atlas_companion_png(
+                project.root,
+                self._selected,
+                self._selected,
+                atlas_png=atlas_png if isinstance(atlas_png, str) else None,
+            )
         updated = update_entry(
             reg,
             rel_path=self._current_entry_path,

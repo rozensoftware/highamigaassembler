@@ -16,7 +16,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from rozgefac.services.asset_registry import copy_into_assets, ensure_assets_scaffold
+from rozgefac.services.asset_registry import (
+    copy_into_assets,
+    ensure_assets_scaffold,
+    ensure_atlas_companion_png,
+)
 from rozgefac.services.project_screen_mode import (
     MODE_HIRES,
     MODE_LORES,
@@ -26,6 +30,7 @@ from rozgefac.services.project_screen_mode import (
 )
 
 IMAGE_SUFFIXES = {".png", ".iff", ".ilbm", ".lbm"}
+TILESET_SUFFIXES = IMAGE_SUFFIXES | {".xml"}
 
 
 def load_scr_export(has_root: Path | None = None):
@@ -93,15 +98,32 @@ def ensure_project_asset(
     source: Path,
     *,
     overwrite: bool = False,
+    tileset: bool = False,
 ) -> Path:
     source = _resolve_user_path(project_root, source)
     if not source.is_file():
         raise FileNotFoundError(str(source))
-    if source.suffix.lower() not in IMAGE_SUFFIXES:
-        raise ValueError(f"expected a PNG/IFF image, got {source.name}")
+    allowed = TILESET_SUFFIXES if tileset else IMAGE_SUFFIXES
+    if source.suffix.lower() not in allowed:
+        expected = "PNG, IFF, or TexturePacker XML" if tileset else "PNG/IFF image"
+        raise ValueError(f"expected a {expected}, got {source.name}")
     if _is_under_assets(project_root, source):
-        return source
-    return copy_into_assets(project_root, source, overwrite=overwrite)
+        dest = source
+    else:
+        dest = copy_into_assets(project_root, source, overwrite=overwrite)
+    if tileset and dest.suffix.lower() == ".xml":
+        png = ensure_atlas_companion_png(
+            project_root,
+            source,
+            dest,
+            overwrite=overwrite,
+        )
+        if png is None:
+            raise FileNotFoundError(
+                f"tileset XML {dest.name} is missing its companion PNG "
+                "(TextureAtlas imagePath)"
+            )
+    return dest
 
 
 def write_configured_screen(
@@ -145,7 +167,7 @@ def write_configured_screen(
 
     if tileset:
         tileset_file = ensure_project_asset(
-            project_root, Path(tileset), overwrite=overwrite_assets
+            project_root, Path(tileset), overwrite=overwrite_assets, tileset=True
         )
         rel_tiles = _rel_to_scr(dest, tileset_file)
         color = scr_export.parse_color_index(color_text, 0, mode)
@@ -323,7 +345,7 @@ class ScreenConfigForm(QWidget):
             self,
             "Tileset image",
             str(self._root / "assets"),
-            "Images (*.png *.iff *.ilbm *.lbm);;All (*.*)",
+            "Tilesets (*.png *.iff *.ilbm *.lbm *.xml);;All (*.*)",
         )
         if path:
             self._tileset_path.setText(path)

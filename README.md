@@ -70,7 +70,7 @@ If a feature cannot preserve predictable assembly behavior, it belongs in toolin
 
 [RozGEfAC](rozgefac/README.md) is the integrated desktop environment for HAS
 developers. It brings HAS and assembly editing, project and asset management,
-the Screen editor with a locked project screen mode, BOB and animation placement, Spot origins, and canvas playback of placed clips, the Animation editor,
+the Screen editor with a locked project screen mode, PNG or TexturePacker XML tilesets, a shared game palette for BOBs and tiles, BOB and animation placement, Spot origins, and canvas playback of placed clips, the Animation editor,
 Project Properties for linked libraries,
 build output, and CPU debugging together in one plugin-hosted IDE. On Linux it
 can also build and launch projects in FS-UAE or WinUAE. The compiler remains
@@ -744,6 +744,10 @@ implemented import features are:
 #import sprite "assets/bullet.png" as bullet;   // must be exactly 16px wide, 4 colours
 #import atlas "assets/walk.xml" as walk planes=5 add_word shared_palette;
 #import tileset "assets/tiles.png" as level_tiles tile_w=16 tile_h=16 planes=5 match_palette=walk_palette;
+// One 32-color palette from a BOB atlas and a tile atlas:
+// #import atlas "assets/heroes.xml" as heroes planes=5 add_word palette=game;
+// #import tileset "assets/tiles.xml" as level tile_w=16 tile_h=16 palette=game;
+// LoadPalette(&game, 32);
 #import tilemap "assets/level.tmx" as level_map layer=Ground;
 // Multi-layer (bottom→top): layers=all  or  layers=Ground,Objects
 // #import tilemap "assets/level.tmx" as level_map layers=all;
@@ -771,11 +775,11 @@ code main:
 - Generates `.s` under `build/gen` (override with `--asset-outdir`); skips rebuild when cache is fresh (`--force-assets` to regenerate).
 - Pillow is required for image kinds (`bob` / `palette` / `sprite` / `atlas` / `tileset` / `image`); `tilemap` and `font` do not need Pillow.
 - **Audio:** `music` imports ProTracker `.mod` files; `sound` imports raw samples or uncompressed IFF 8SVX. Imports produce integer table IDs for `PlayMusic` / `PlaySound`, not addresses. Sound options are `period=`, `vol=`, `pri=`, and `channel=` (defaults: `443`, `32`, `64`, `-1`). For IFF extraction and the audio lifecycle, see [audio.s in the library reference](docs/LIBRARY_REFERENCE.md#audios--has-music--sfx-ptplayer-wrappers).
-- **bob:** `planes=1..5`, optional `add_word` (extra 16px word for blitter X-shift / cookie-cut), optional `dither=none|fs`.
+- **bob:** `planes=1..5`, optional `add_word` (extra 16px word for blitter X-shift / cookie-cut), optional `dither=none|fs`, optional `palette=<name>` (contribute pixels to a named game palette shared with other `palette=` imports in the same `.has` unit).
 - **sprite:** fixed 2 bitplanes / 4 colours; PNG width must be exactly 16px (no silent resize).
 - **palette:** `colors=2..32` (typical `16`/`32`) or `planes=`; optional `dither=none|fs|ordered`.
-- **atlas:** TexturePacker XML plus its PNG atlas → shared-palette BOBs (`kind=bob` only); registers `<as>_palette` plus every frame label; supports trimmed sprites, rotated atlas entries, optional restoration of original dimensions, repeated-frame deduplication, selected frames, `planes`, `add_word`, `shared_palette`, and an explicit `atlas_png=…` path.
-- **tileset:** PNG grid → chip (`DATA_C`) row-interleaved tiles; `tile_w`/`tile_h` in **8|16|32**, `planes`, optional `match_palette=<label>` (import that palette/atlas first; omits a private palette copy).
+- **atlas:** TexturePacker XML plus its PNG atlas → shared-palette BOBs (`kind=bob` only); registers `<as>_palette` plus every frame label; supports trimmed sprites, rotated atlas entries, optional restoration of original dimensions, repeated-frame deduplication, selected frames, `planes`, `add_word`, `shared_palette`, an explicit `atlas_png=…` path, and optional `palette=<name>`.
+- **tileset:** PNG grid or TexturePacker XML → chip (`DATA_C`) row-interleaved tiles; `tile_w`/`tile_h` in **8|16|32**, `planes`, optional `match_palette=<label>` (import that palette/atlas first; omits a private palette copy), optional `palette=<name>`, and `atlas_png=` for XML. XML frames stay in TexturePacker order, must be uniform and unrotated, and use the companion sheet PNG. `palette=` and `match_palette=` cannot be combined. Imports that share `palette=<name>` are quantized together after the whole unit (including `#include`) is parsed; the palette label is `<name>`, and an atlas also writes `<as>_palette EQU <name>`. Index 0 stays the BOB cookie / backdrop slot, and opaque tile pixels never land on 0.
 - **tilemap:** Tiled orthogonal `.tmx` / `.json` → fast RAM (`DATA`) index grid; reads CSV, array, base64, zlib, and gzip layer data; `layer=` (single, 0-based indices) or `layers=all` / `layers=A,B` (multi-layer directory, 1-based indices, bottom→top); also supports `allow_flip`, `index_size=b|w`, and `firstgid=`. Draw with `lib/tilemap.s` (`DrawTilemapGrid` / `DrawTilemap` / `DrawTilemapMulti`) in **mode 0 only**.
 - **font:** C64 charset `.bin` (raw chargen) or `.s`/`.asm` (`dc.b` / `.byte`) → 5-plane Amiga font table (`SECTION fonts,DATA`, ASCII 32–127); use with `SetFont(&label)`. No options.
 - **image:** PNG/JPEG/GIF/BMP/IFF → full-screen chip picture for `ShowPicture` (+ `label_palette` for `LoadPalette`). `mode=lores|hires|ham6` (default `lores`; aliases `320x256x32`, `640x256x16`, `mode0|1|2`). Lores = mode 0 (320×256×32, 5 planes, line-interleaved, 51200 bytes); hires = mode 1 (640×256×16, 4 planes, line-interleaved, 81920 bytes); ham6 = mode 2 (320×256, 6 planes, pure planar, 61440 bytes). Optional `dither=none|fs|ordered` (default **`fs`** / Floyd–Steinberg). The output canvas is the mode resolution. A smaller source keeps its size and is centered; a larger source is scaled down to fit. Transparent pixels use a black backdrop. Not a BOB — do not pass to `CreateBob`.

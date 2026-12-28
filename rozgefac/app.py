@@ -22,6 +22,7 @@ from rozgefac.core.theme import ThemeEngine
 from rozgefac.services.assets import AssetPreviewService
 from rozgefac.services.audio import AudioPlaybackService
 from rozgefac.services.has_build import HasBuildService
+from rozgefac.services.find import FindService
 from rozgefac.services.emulator_launch import EmulatorLaunchService
 from rozgefac.services.ide_settings import (
     IdeSettingsService,
@@ -69,6 +70,7 @@ class AppCore:
         audio = AudioPlaybackService(self.window)
         build = HasBuildService(self.window)
         selection = SelectionService(self.window)
+        find = FindService(self.window)
         screen_edit = ScreenEditService(self.window)
         anim_edit = AnimEditService(self.window)
         ide_settings = IdeSettingsService(self.window)
@@ -78,6 +80,7 @@ class AppCore:
         self.services.register("audio", audio)
         self.services.register("build", build)
         self.services.register("selection", selection)
+        self.services.register("find", find)
         self.services.register("screen_edit", screen_edit)
         self.services.register("anim_edit", anim_edit)
         self.services.register("ide_settings", ide_settings)

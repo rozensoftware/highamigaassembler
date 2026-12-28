@@ -1222,7 +1222,10 @@ IDs** for `PlayMusic` / `PlaySound` (not `&` pointers); see `lib/audio.s` and
 
 Kinds: `bob`, `palette`, `sprite`, `atlas`, `tileset`, `tilemap`, `font`,
 `music`, `sound`, `image`. Import a palette/atlas **before** a tileset that uses
-`match_palette=`. Pillow is required for image kinds (including `image`);
+`match_palette=`. `palette=<name>` on `bob`, `atlas`, and `tileset` is different:
+those imports contribute pixels to one named palette, and the compiler waits
+until the whole translation unit is parsed before it quantizes. All members of
+one name must be in that same unit. Pillow is required for image kinds (including `image`);
 `tilemap`, `font`, `music`, and `sound` do not need it. Full option tables:
 [SPRITE_TOOLS_QUICK_REFERENCE.md](SPRITE_TOOLS_QUICK_REFERENCE.md) and the README
 Asset Conversion section.
@@ -1329,6 +1332,11 @@ Working regression: [import_font_load_test.has](../examples/tests/compiler/impor
 
 Tileset graphics go in chip (`DATA_C`); the map is a fast-RAM (`DATA`) index
 grid. Share a palette by importing it first and passing `match_palette=`.
+To merge a BOB atlas and a tile atlas into one hardware palette, give both
+imports the same `palette=<name>` and call `LoadPalette(&name, 32)` once.
+A TexturePacker tileset XML lists one uniform 16 or 32 pixel frame per tile,
+in XML order, with trim and rotation off. `palette=` cannot be combined with
+`match_palette=`, and an atlas `palette=` requires `shared_palette`.
 Tile size options: `tile_w` / `tile_h` in **8, 16, or 32**.
 
 **Single layer** (default / `layer=Name`) — layout `DC.W width,height` then
@@ -1338,6 +1346,8 @@ Tile size options: `tile_w` / `tile_h` in **8, 16, or 32**.
 #import palette "assets/tiles.png" as level_pal colors=16 dither=none;
 #import tileset "assets/tiles.png" as level_tiles tile_w=16 tile_h=16 planes=4 match_palette=level_pal;
 #import tilemap "assets/level.tmx" as level_map layer=Ground tileset=level_tiles;
+// #import atlas "assets/heroes.xml" as heroes planes=5 palette=game;
+// #import tileset "assets/tiles.xml" as level tile_w=16 tile_h=16 planes=5 palette=game;
 
 code main:
     extern func LoadPalette(palette_ptr: int, num_colors: int) -> int;

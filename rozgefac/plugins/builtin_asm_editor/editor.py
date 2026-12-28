@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QRect, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QTextFormat
+from PySide6.QtGui import QColor, QFont, QPainter, QTextCursor, QTextFormat
 from PySide6.QtWidgets import (
     QFileDialog,
     QMessageBox,
@@ -167,6 +167,23 @@ class AsmEditor(QWidget):
 
     def source_path(self) -> Path:
         return self.path
+
+    def text_edit(self):
+        return self._editor
+
+    def selected_text(self) -> str:
+        return self._editor.textCursor().selectedText().replace("\u2029", "\n")
+
+    def document_text(self) -> str:
+        return self._editor.toPlainText()
+
+    def select_match(self, start: int, length: int) -> None:
+        cursor = QTextCursor(self._editor.document())
+        cursor.setPosition(int(start))
+        cursor.setPosition(int(start) + int(length), QTextCursor.MoveMode.KeepAnchor)
+        self._editor.setTextCursor(cursor)
+        self._editor.setFocus()
+        self._editor.centerCursor()
 
 
 def create_asm_editor(host: HostAPI, path: str) -> QWidget:
