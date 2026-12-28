@@ -388,7 +388,7 @@ def write_bob_file(
     conv_w = max(16, _round_up_16(w))
     if add_word:
         conv_w += 16
-    stored_width = w + (16 if add_word else 0)
+    stored_width = w
 
     meta = {
         'width': stored_width,
@@ -665,7 +665,7 @@ def process_atlas(
                     conv_w = max(16, _round_up_16(w))
                     if add_word:
                         conv_w += 16
-                    stored_width = w + (16 if add_word else 0)
+                    stored_width = w
                     meta = {
                         'width': stored_width,
                         'original_width': w,

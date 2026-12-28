@@ -852,7 +852,7 @@ pixel data, and mask — all word-aligned and ready for direct use in Chip RAM.
 | 12 | u16 | Max colours (`2^planes`) |
 | 14 | u16 | Flags (bit 0 = add_word) |
 | 16 | u16[] | Palette (`max_colors × u16` RGB4) |
-| — | — | **Data block**: `u16 stored_w, u16 h`, then row-interleaved planar words |
+| — | — | **Data block**: `u16 visible_w, u16 h`, then row-interleaved planar words |
 | — | — | **Mask block**: same layout as data block |
 
 Generate `.bob` files with `tools/bob_importer.py --binary`:
@@ -936,6 +936,9 @@ extern func PasteBob(handle: int, x: int, y: int, mode: int) -> void;
 call PasteBob(bob, px, py, 1);   // transparent paste
 ```
 
+`PasteBob` treats `(x, y)` as the graphic's top-left. To paste so a Spot
+pixel lands on `(x, y)`, use `PasteBobSpot` from `runtime/bob_manager.has`.
+
 ### `GetBobBackground(handle: int, x: int, y: int) -> void`
 
 Saves the screen area behind the BOB into the background buffer. Call this *before* `PasteBob` to enable flicker-free movement.
@@ -1000,7 +1003,15 @@ Replaces the palette pointer stored in the BOB runtime struct.
 
 ### `GetBobWidth(handle: int) -> int`
 
-Returns the BOB width in pixels (word, zero-extended).
+Returns the BOB blit width in pixels (word, zero-extended). This is the
+descriptor width: the frame rounded up to 16-pixel chunks, plus 16 when the
+import used `add_word`.
+
+### `GetBobVisibleWidth(handle: int) -> int`
+
+Returns the visible frame width stored in the BOB data header. Spot origins
+use this width, which matches the source image. Falls back to `GetBobWidth`
+when the header is missing. Returns 0 for a null handle.
 
 ### `GetBobHeight(handle: int) -> int`
 
@@ -1047,12 +1058,15 @@ those pointers.
 | `BobRegisterAnim(name, animation, x, y, visible, priority, opaque)` | Adopt a `CreateBobAnimation` handle; ticks once to capture the first frame |
 | `BobFind(name)` | Return the id, or `-1` |
 | `BobHandle(id)` | Raw `CreateBob` handle, or the current `AnimateBob` frame for an animation slot |
-| `BobMove(id, x, y)` | Store position only |
-| `BobGetX(id)` / `BobGetY(id)` / `BobSetVisible(id, visible)` | Read position or change visibility |
+| `BobMove(id, x, y)` | Store the Spot position only |
+| `BobGetX(id)` / `BobGetY(id)` / `BobSetVisible(id, visible)` | Read the Spot position or change visibility |
+| `BobSetSpot(id, kind, custom_x, custom_y)` | Set Spot kind `0` tl, `1` tr, `2` bl, `3` br, `4` center, `5` custom |
+| `BobSpotX(handle, kind, custom_x, custom_y)` / `BobSpotY(...)` | Resolve a Spot to pixels from the current visible frame size |
+| `PasteBobSpot(handle, x, y, mode, spot_x, spot_y)` | Paste so `(spot_x, spot_y)` lands on `(x, y)`. Skips a negative top-left |
 | `BobInstantiate(prefab_name, x, y)` | Spawn from a prefab name with a unique instance name |
 | `BobInstantiateAs(prefab_name, instance_name, x, y)` | Spawn with the caller's instance name |
 | `BobDestroy(id)` | Destroy a spawned BOB or a registered animation and free the slot |
-| `BobDrawVisible()` | Advance every animation slot with `AnimateBob`, then paste visible managed BOBs, lowest priority first |
+| `BobDrawVisible()` | Advance every animation slot with `AnimateBob`, then paste visible managed BOBs with `PasteBobSpot`, lowest priority first |
 
 Generated `bob_catalog.has` exports `BobCatalogRegister()`, which calls
 `BobRegisterPrefab` for each linked `#import bob` label and atlas frame.

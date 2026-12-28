@@ -11,6 +11,7 @@ from typing import Optional
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
+    QContextMenuEvent,
     QDragEnterEvent,
     QDropEvent,
     QIcon,
@@ -41,11 +42,15 @@ from PySide6.QtWidgets import (
 
 from rozgefac.core.plugin_api import HostAPI
 from rozgefac.services.bob_prefabs import BOB_MIME, BobPrefab, list_bob_prefabs, prefab_from_mime
+from rozgefac.services.project_screen_mode import (
+    MODE_HIRES,
+    MODE_LORES,
+    MODE_MISMATCH_MESSAGE,
+    resolve_project_screen_mode,
+)
 from rozgefac.ui.bob_properties_dialog import BobPropertiesDialog
 
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-MODE_LORES = "320x256x32"
-MODE_HIRES = "640x256x16"
 PAL_TICK_MS = 20
 
 
@@ -58,11 +63,11 @@ def screen_name_from_filename(text: str) -> Optional[str]:
     return None
 
 
-def default_scr_text(name: str) -> str:
+def default_scr_text(name: str, mode: str = MODE_LORES) -> str:
     return (
         f"SCREEN {name}\n"
         "FORMAT 1\n"
-        f"MODE {MODE_LORES}\n"
+        f"MODE {mode}\n"
         "BACKGROUND COLOR 0\n"
     )
 
@@ -153,6 +158,9 @@ class PlacedBob:
     visible: bool = True
     priority: int = 0
     opaque: bool = False
+    spot_kind: str = "tl"
+    spot_x: int = 0
+    spot_y: int = 0
     width: int = 16
     height: int = 16
     image: Optional[QImage] = None
@@ -183,6 +191,7 @@ class ScreenCanvas(QWidget):
     pointer_pressed = Signal(int, int)
     pointer_moved = Signal(int, int)
     pointer_released = Signal(int, int)
+    context_requested = Signal(int, int, QPoint)
     prefab_dropped = Signal(object, int, int)
     delete_requested = Signal()
     clear_selection_requested = Signal()
@@ -245,6 +254,8 @@ class ScreenCanvas(QWidget):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         self.setFocus()
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
         pos = self._playfield_pos(event.position().toPoint())
         if pos is None:
             return
@@ -258,10 +269,22 @@ class ScreenCanvas(QWidget):
             self.pointer_moved.emit(pos.x(), pos.y())
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
         pos = self._playfield_pos(event.position().toPoint())
         if pos is None:
             return
         self.pointer_released.emit(pos.x(), pos.y())
+
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:  # noqa: N802
+        pos = self._playfield_pos(event.pos())
+        if pos is None:
+            event.ignore()
+            return
+        # Right-click hook: the editor opens properties now and can later
+        # show a floating menu at event.globalPos().
+        self.context_requested.emit(pos.x(), pos.y(), event.globalPos())
+        event.accept()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
         if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
@@ -333,7 +356,6 @@ class ScrEditor(QWidget):
         self._drag_bob: Optional[str] = None
         self._drag_offset = QPoint(0, 0)
         self._press_pos: Optional[QPoint] = None
-        self._bob_moved = False
         self._maze_painting = False
         self._screen_edit = (
             host.services.get("screen_edit") if host.services.has("screen_edit") else None
@@ -359,6 +381,12 @@ class ScrEditor(QWidget):
         self._mode = QComboBox()
         self._mode.addItem(MODE_LORES, MODE_LORES)
         self._mode.addItem(MODE_HIRES, MODE_HIRES)
+        self._mode.setEnabled(False)
+        self._mode.setToolTip(
+            "Screen mode is locked for this project. "
+            "Create a new project to use a different playfield."
+        )
+        self._mode_mismatch = False
         self._bg_kind = QComboBox()
         self._bg_kind.addItem("Color", "color")
         self._bg_kind.addItem("Image", "image")
@@ -377,6 +405,12 @@ class ScrEditor(QWidget):
         self._double_buf = QCheckBox("Double buffered")
         self._double_buf.setChecked(True)
         form.addRow(self._double_buf)
+        self._show_anim = QCheckBox("Show Animation")
+        self._show_anim.setChecked(True)
+        self._show_anim.setToolTip(
+            "Play placed animations on the canvas. Uncheck to stop them while editing."
+        )
+        form.addRow(self._show_anim)
         self._bob_warning = QLabel("")
         self._bob_warning.setWordWrap(True)
         self._bob_warning.setStyleSheet("color: #d0b060;")
@@ -417,6 +451,7 @@ class ScrEditor(QWidget):
         self._canvas.pointer_pressed.connect(self._on_canvas_pressed)
         self._canvas.pointer_moved.connect(self._on_canvas_moved)
         self._canvas.pointer_released.connect(self._on_canvas_released)
+        self._canvas.context_requested.connect(self._on_canvas_context)
         self._canvas.prefab_dropped.connect(self._on_prefab_dropped)
         self._canvas.delete_requested.connect(self.delete_selected_bob)
         self._canvas.clear_selection_requested.connect(self.clear_selection)
@@ -432,6 +467,7 @@ class ScrEditor(QWidget):
         self._tile_size.currentIndexChanged.connect(self._on_tile_size_changed)
         self._palette.currentRowChanged.connect(self._on_palette_row)
         self._double_buf.toggled.connect(self._on_changed)
+        self._show_anim.toggled.connect(self._on_show_animation_toggled)
 
         if self._screen_edit is not None:
             self._screen_edit.prefab_armed.connect(self._on_prefab_armed)
@@ -447,6 +483,9 @@ class ScrEditor(QWidget):
         return self.path
 
     def save(self) -> bool:
+        if self._mode_mismatch:
+            self._error.setText(MODE_MISMATCH_MESSAGE)
+            return False
         try:
             text = self._scr.dump_scr(self._build_doc())
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -493,9 +532,18 @@ class ScrEditor(QWidget):
                 doc = self._scr.load_scr(self.path)
             else:
                 ident = screen_name_from_filename(self.path.name) or "new_screen"
-                doc = self._scr.parse_scr_text(default_scr_text(ident), self.path)
+                doc = self._scr.parse_scr_text(
+                    default_scr_text(ident, self._locked_project_mode() or MODE_LORES),
+                    self.path,
+                )
             self._apply_doc(doc)
-            self._error.setText("")
+            locked = self._locked_project_mode()
+            if locked and doc.mode != locked:
+                self._mode_mismatch = True
+                self._error.setText(MODE_MISMATCH_MESSAGE)
+            else:
+                self._mode_mismatch = False
+                self._error.setText("")
         except self._scr.ScrError as exc:
             self._error.setText(str(exc))
         finally:
@@ -504,7 +552,11 @@ class ScrEditor(QWidget):
 
     def _apply_doc(self, doc) -> None:
         self._name.setText(doc.name)
-        self._mode.setCurrentIndex(0 if doc.mode == MODE_LORES else 1)
+        locked = self._locked_project_mode()
+        mode = doc.mode
+        if locked and doc.mode == locked:
+            mode = locked
+        self._mode.setCurrentIndex(0 if mode == MODE_LORES else 1)
         self._bg_kind.setCurrentIndex(0 if doc.background_kind == "color" else 1)
         self._image_path.setText(doc.image_path or "")
         self._bg_dither = doc.dither or "fs"
@@ -532,6 +584,9 @@ class ScrEditor(QWidget):
                 visible=instance.visible,
                 priority=instance.priority,
                 opaque=instance.opaque,
+                spot_kind=getattr(instance, "spot_kind", "tl"),
+                spot_x=int(getattr(instance, "spot_x", 0)),
+                spot_y=int(getattr(instance, "spot_y", 0)),
                 kind="atlas" if instance.frame else "bob",
             )
             self._hydrate_bob(placed)
@@ -546,6 +601,9 @@ class ScrEditor(QWidget):
                 visible=instance.visible,
                 priority=instance.priority,
                 opaque=instance.opaque,
+                spot_kind=getattr(instance, "spot_kind", "tl"),
+                spot_x=int(getattr(instance, "spot_x", 0)),
+                spot_y=int(getattr(instance, "spot_y", 0)),
                 kind="anim",
             )
             self._hydrate_bob(placed)
@@ -558,7 +616,22 @@ class ScrEditor(QWidget):
         self._sync_tile_controls()
         self._rebuild_preview()
 
+    def _project_screen_state(self):
+        project = getattr(self._host, "project", None)
+        if project is None or not getattr(project, "is_open", False):
+            return None
+        return resolve_project_screen_mode(project.root, getattr(project, "settings", None))
+
+    def _locked_project_mode(self) -> Optional[str]:
+        state = self._project_screen_state()
+        if state is not None and state.locked:
+            return state.mode
+        return None
+
     def _current_mode(self) -> str:
+        locked = self._locked_project_mode()
+        if locked and not self._mode_mismatch:
+            return locked
         return str(self._mode.currentData())
 
     def _current_tile(self) -> int:
@@ -871,8 +944,19 @@ class ScrEditor(QWidget):
         self._rebuild_preview()
         self._set_dirty(True)
 
+    def _on_show_animation_toggled(self, _checked: bool) -> None:
+        self._sync_anim_timer()
+
     def _on_mode_changed(self) -> None:
         if self._loading:
+            return
+        locked = self._locked_project_mode()
+        combo_mode = str(self._mode.currentData())
+        if locked and combo_mode != locked:
+            self._mode.blockSignals(True)
+            self._mode.setCurrentIndex(0 if locked == MODE_LORES else 1)
+            self._mode.blockSignals(False)
+            self._error.setText(MODE_MISMATCH_MESSAGE)
             return
         if not self._lores() and self._tileset_path.text().strip():
             self._tileset_path.clear()
@@ -1100,6 +1184,17 @@ class ScrEditor(QWidget):
         self._set_dirty(True)
         self._refresh_selection_label()
 
+    def show_placed_object_actions(
+        self, name: str, global_pos: Optional[QPoint] = None
+    ) -> None:
+        """Right-click hook for a placed BOB or animation.
+
+        Opens the properties dialog. A later floating menu can use
+        ``global_pos`` and offer more actions beside Properties.
+        """
+        del global_pos
+        self.open_bob_properties(name)
+
     def open_bob_properties(self, name: Optional[str] = None) -> None:
         target = name or self._selected_bob
         bob = self._bob_by_name(target) if target else None
@@ -1120,6 +1215,9 @@ class ScrEditor(QWidget):
         bob.visible = values["visible"]
         bob.priority = values["priority"]
         bob.opaque = values["opaque"]
+        bob.spot_kind = values["spot_kind"]
+        bob.spot_x = values["spot_x"]
+        bob.spot_y = values["spot_y"]
         self._selected_bob = bob.name
         self._hydrate_bob(bob, restart_anim=False)
         bob.x, bob.y = self._clamp_bob(bob, values["x"], values["y"])
@@ -1133,9 +1231,16 @@ class ScrEditor(QWidget):
             return
         self.place_prefab(resolved, x, y)
 
+    def _select_placed(self, bob: PlacedBob) -> None:
+        self._selected_bob = bob.name
+        self._tile_choice = None
+        self._erase = False
+        self._clear_palette_selection()
+        self._sync_overlays()
+        self._refresh_selection_label()
+
     def _on_canvas_pressed(self, x: int, y: int) -> None:
         self._press_pos = QPoint(x, y)
-        self._bob_moved = False
         armed = self._screen_edit.armed_prefab if self._screen_edit is not None else None
         if armed is not None:
             self.place_prefab(armed, x, y)
@@ -1144,15 +1249,11 @@ class ScrEditor(QWidget):
             return
         hit = self._hit_bob(x, y)
         if hit is not None:
-            self._selected_bob = hit.name
-            self._tile_choice = None
-            self._erase = False
-            self._clear_palette_selection()
+            self._select_placed(hit)
             self._drag_bob = hit.name
-            self._drag_offset = QPoint(x - hit.x, y - hit.y)
+            vx, vy = self._bob_visual(hit)
+            self._drag_offset = QPoint(x - vx, y - vy)
             self._maze_painting = False
-            self._sync_overlays()
-            self._refresh_selection_label()
             return
         self._drag_bob = None
         if self._tile_choice is not None:
@@ -1172,10 +1273,14 @@ class ScrEditor(QWidget):
             bob = self._bob_by_name(self._drag_bob)
             if bob is None:
                 return
-            nx, ny = self._clamp_bob(bob, x - self._drag_offset.x(), y - self._drag_offset.y())
+            sx, sy = self._bob_spot(bob)
+            nx, ny = self._clamp_bob(
+                bob,
+                x - self._drag_offset.x() + sx,
+                y - self._drag_offset.y() + sy,
+            )
             if nx != bob.x or ny != bob.y:
                 bob.x, bob.y = nx, ny
-                self._bob_moved = True
                 self._rebuild_preview()
                 self._set_dirty(True)
             return
@@ -1183,11 +1288,16 @@ class ScrEditor(QWidget):
             self._paint_at(x, y)
 
     def _on_canvas_released(self, x: int, y: int) -> None:
-        if self._drag_bob and not self._bob_moved:
-            self.open_bob_properties(self._drag_bob)
         self._drag_bob = None
         self._maze_painting = False
         self._press_pos = None
+
+    def _on_canvas_context(self, x: int, y: int, global_pos: QPoint) -> None:
+        hit = self._hit_bob(x, y)
+        if hit is None:
+            return
+        self._select_placed(hit)
+        self.show_placed_object_actions(hit.name, global_pos)
 
     def _bob_by_name(self, name: Optional[str]) -> Optional[PlacedBob]:
         if not name:
@@ -1197,6 +1307,15 @@ class ScrEditor(QWidget):
                 return bob
         return None
 
+    def _bob_spot(self, bob: PlacedBob) -> tuple[int, int]:
+        return self._scr.resolve_spot(
+            bob.spot_kind, bob.spot_x, bob.spot_y, bob.width, bob.height
+        )
+
+    def _bob_visual(self, bob: PlacedBob) -> tuple[int, int]:
+        sx, sy = self._bob_spot(bob)
+        return bob.x - sx, bob.y - sy
+
     def _hit_bob(self, x: int, y: int) -> Optional[PlacedBob]:
         ordered = sorted(
             enumerate(self._bobs),
@@ -1204,14 +1323,20 @@ class ScrEditor(QWidget):
             reverse=True,
         )
         for _, bob in ordered:
-            if bob.x <= x < bob.x + bob.width and bob.y <= y < bob.y + bob.height:
+            vx, vy = self._bob_visual(bob)
+            if vx <= x < vx + bob.width and vy <= y < vy + bob.height:
                 return bob
         return None
 
     def _clamp_bob(self, bob: PlacedBob, x: int, y: int) -> tuple[int, int]:
+        sx, sy = self._bob_spot(bob)
+        vx = int(x) - sx
+        vy = int(y) - sy
         max_x = max(0, self._canvas._width - max(1, bob.width))
         max_y = max(0, self._canvas._height - max(1, bob.height))
-        return max(0, min(int(x), max_x)), max(0, min(int(y), max_y))
+        vx = max(0, min(vx, max_x))
+        vy = max(0, min(vy, max_y))
+        return vx + sx, vy + sy
 
     def _paint_bobs(self, image: QImage) -> None:
         ordered = sorted(
@@ -1222,13 +1347,15 @@ class ScrEditor(QWidget):
         for _, bob in ordered:
             if not bob.visible or bob.image is None:
                 continue
-            painter.drawImage(QPoint(bob.x, bob.y), bob.image)
+            vx, vy = self._bob_visual(bob)
+            painter.drawImage(QPoint(vx, vy), bob.image)
         painter.end()
 
     def _sync_overlays(self) -> None:
         overlays = []
         for bob in self._bobs:
-            rect = QRect(bob.x, bob.y, bob.width, bob.height)
+            vx, vy = self._bob_visual(bob)
+            rect = QRect(vx, vy, bob.width, bob.height)
             overlays.append((rect, bob.name == self._selected_bob, not bob.visible))
         self._canvas.set_overlays(overlays)
 
@@ -1376,6 +1503,8 @@ class ScrEditor(QWidget):
         return reloaded
 
     def _step_anim_preview(self) -> None:
+        if not self._show_anim.isChecked():
+            return
         reloaded = self._refresh_anim_clips()
         changed = bool(reloaded)
         for bob in self._bobs:
@@ -1413,11 +1542,15 @@ class ScrEditor(QWidget):
         self._sync_overlays()
 
     def _sync_anim_timer(self) -> None:
-        active = self.isVisible() and any(
-            bob.kind == "anim"
-            and (state := self._anim_clips.get(id(bob))) is not None
-            and bool(state.frames)
-            for bob in self._bobs
+        active = (
+            self.isVisible()
+            and self._show_anim.isChecked()
+            and any(
+                bob.kind == "anim"
+                and (state := self._anim_clips.get(id(bob))) is not None
+                and bool(state.frames)
+                for bob in self._bobs
+            )
         )
         if active:
             if not self._anim_timer.isActive():
@@ -1486,7 +1619,15 @@ class ScrEditor(QWidget):
             return project_rel
         return self._rel_to_scr((root / project_rel).resolve())
 
+    def _saved_spot(self, bob: PlacedBob) -> tuple[str, int, int]:
+        kind = bob.spot_kind or "tl"
+        if kind != "custom":
+            return kind, 0, 0
+        sx, sy = self._bob_spot(bob)
+        return "custom", sx, sy
+
     def _anim_to_instance(self, bob: PlacedBob):
+        kind, spot_x, spot_y = self._saved_spot(bob)
         return self._scr.AnimInstance(
             name=bob.name,
             prefab=bob.prefab,
@@ -1496,9 +1637,13 @@ class ScrEditor(QWidget):
             visible=bob.visible,
             priority=bob.priority,
             opaque=bob.opaque,
+            spot_kind=kind,
+            spot_x=spot_x,
+            spot_y=spot_y,
         )
 
     def _bob_to_instance(self, bob: PlacedBob):
+        kind, spot_x, spot_y = self._saved_spot(bob)
         return self._scr.BobInstance(
             name=bob.name,
             prefab=bob.prefab,
@@ -1509,6 +1654,9 @@ class ScrEditor(QWidget):
             visible=bob.visible,
             priority=bob.priority,
             opaque=bob.opaque,
+            spot_kind=kind,
+            spot_x=spot_x,
+            spot_y=spot_y,
         )
 
     def _refresh_bob_warning(self) -> None:

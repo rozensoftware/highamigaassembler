@@ -24,6 +24,11 @@ from rozgefac.services.rozgefac_mk import (
     write_screen_main_has,
     write_stock_makefile,
 )
+from rozgefac.services.project_screen_mode import (
+    DEFAULT_SCREEN_MODE,
+    MODE_HIRES,
+    MODE_LORES,
+)
 from rozgefac.services.toolchain import (
     DEFAULT_LIBS,
     ToolchainConfig,
@@ -171,6 +176,15 @@ class _LibsPage(QWizardPage):
         form = QFormLayout()
         self.main_has = QLineEdit("main.has")
         form.addRow("Main HAS file", self.main_has)
+        self.screen_mode = QComboBox()
+        self.screen_mode.addItem("320x256x32 (lores, 32 colors)", MODE_LORES)
+        self.screen_mode.addItem("640x256x16 (hires, 16 colors)", MODE_HIRES)
+        self.screen_mode.setCurrentIndex(0)
+        self.screen_mode.setToolTip(
+            "Locked for this project. A different playfield needs a new project. "
+            "Unused HAM6 and dual-playfield buffers are not allocated."
+        )
+        form.addRow("Screen mode", self.screen_mode)
         layout.addLayout(form)
         layout.addWidget(QLabel("Link libraries:"))
         self._libs = LibChecklist(self, cfg=load_app_toolchain(), selected=list(DEFAULT_LIBS))
@@ -191,6 +205,9 @@ class _LibsPage(QWizardPage):
     def selected_libs(self) -> list[str]:
         return self._libs.selected_libs()
 
+    def selected_screen_mode(self) -> str:
+        return str(self.screen_mode.currentData() or DEFAULT_SCREEN_MODE)
+
 
 class _SummaryPage(QWizardPage):
     def __init__(self, parent=None) -> None:
@@ -207,11 +224,13 @@ class _SummaryPage(QWizardPage):
         parent = wiz.field("parent_dir")
         name = wiz.field("project_name")
         main_has = wiz.field("main_has")
+        screen_mode = wiz._libs.selected_screen_mode()
         self._label.setText(
             f"<p>Will create:</p><ul>"
             f"<li><code>{parent}/{name}/</code></li>"
             f"<li><code>{name}.rozproj</code>, <code>Makefile</code>, <code>rozgefac.mk</code></li>"
             f"<li><code>{main_has}</code></li>"
+            f"<li>Screen mode <code>{screen_mode}</code> (locked)</li>"
             f"</ul>"
         )
 
@@ -252,13 +271,18 @@ class NewProjectWizard(QWizard):
         tc = self._tc.toolchain_partial()
         tc.main_has = main_has
         tc.libs = apply_lib_autodeps(self._libs.selected_libs())
+        screen_mode = self._libs.selected_screen_mode()
 
         from rozgefac.core.project import ProjectModel
         from rozgefac.services.asset_registry import ensure_assets_scaffold
 
         project = ProjectModel()
-        project.create_new(root, name, settings={"toolchain": tc.to_dict()})
-        write_rozgefac_mk(root, tc)
+        project.create_new(
+            root,
+            name,
+            settings={"toolchain": tc.to_dict(), "screen_mode": screen_mode},
+        )
+        write_rozgefac_mk(root, tc, screen_mode=screen_mode)
         write_stock_makefile(root)
         write_main_has(root, main_has, name)
         write_screen_main_has(root)

@@ -80,7 +80,7 @@ $(MAIN_OBJ): $(ASM_SOURCE) | $(BUILD_DIR)
 	@echo "Assembling $(notdir $<) -> $(notdir $@)"
 	$(VASM) $(VASM_FLAGS) -L $(BUILD_DIR)/$(basename $(notdir $@)).lst -o $@ $<
 
-$(BUILD_DIR)/%.o: $(LIB_DIR)/%.s | $(BUILD_DIR)
+$(BUILD_DIR)/%.o: $(LIB_DIR)/%.s rozgefac.mk | $(BUILD_DIR)
 	@echo "Assembling lib $(notdir $<)"
 	$(VASM) $(VASM_FLAGS) -L $(BUILD_DIR)/$*.lst -o $@ $<
 

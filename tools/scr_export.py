@@ -51,6 +51,18 @@ IMAGE_SUFFIXES = {".png", ".iff", ".ilbm", ".lbm"}
 ATLAS_SUFFIXES = {".xml"}
 ANIM_SUFFIXES = {".anim"}
 YES_NO = {"yes": True, "no": False}
+SPOT_NAMED = ("tl", "tr", "bl", "br", "center")
+SPOT_CUSTOM = "custom"
+SPOT_KINDS = SPOT_NAMED + (SPOT_CUSTOM,)
+SPOT_KIND_CODE = {
+    "tl": 0,
+    "tr": 1,
+    "bl": 2,
+    "br": 3,
+    "center": 4,
+    "custom": 5,
+}
+DEFAULT_SPOT = "tl"
 
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _LINE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*(.*)$")
@@ -64,6 +76,7 @@ _BOB_RE = re.compile(
     r'FROM\s+"([^"]+)"'
     r'(?:\s+FRAME\s+(?:"([^"]+)"|(\S+)))?'
     r"\s+X\s+(-?\d+)\s+Y\s+(-?\d+)"
+    r"(?:\s+SPOT\s+(?:(tl|tr|bl|br|center)|(-?\d+)\s+(-?\d+)))?"
     r"(?:\s+VISIBLE\s+(yes|no))?"
     r"(?:\s+PRIORITY\s+(-?\d+))?"
     r"(?:\s+OPAQUE\s+(yes|no))?"
@@ -100,6 +113,9 @@ class BobInstance:
     visible: bool = True
     priority: int = 0
     opaque: bool = False
+    spot_kind: str = DEFAULT_SPOT
+    spot_x: int = 0
+    spot_y: int = 0
 
     @property
     def is_atlas(self) -> bool:
@@ -119,6 +135,9 @@ class AnimInstance:
     visible: bool = True
     priority: int = 0
     opaque: bool = False
+    spot_kind: str = DEFAULT_SPOT
+    spot_x: int = 0
+    spot_y: int = 0
     clip: Optional[object] = None
 
 
@@ -359,6 +378,61 @@ def _parse_yes_no(text: str, line_no: int, key: str) -> bool:
     return YES_NO[value]
 
 
+def parse_spot_match(match: re.Match[str], line_no: int) -> tuple[str, int, int]:
+    """Return ``(kind, custom_x, custom_y)`` from a BOB/ANIM regex match."""
+    named = match.group(8)
+    raw_x = match.group(9)
+    raw_y = match.group(10)
+    if named is None and raw_x is None:
+        return DEFAULT_SPOT, 0, 0
+    if named is not None:
+        return named.lower(), 0, 0
+    spot_x = int(raw_x, 10)
+    spot_y = int(raw_y, 10)
+    if spot_x < 0 or spot_y < 0:
+        raise ScrError(f"line {line_no}: SPOT pixels must be >= 0")
+    return SPOT_CUSTOM, spot_x, spot_y
+
+
+def format_spot(kind: str, spot_x: int, spot_y: int) -> str:
+    """Serialize one Spot token for a `.scr` BOB or ANIM line."""
+    name = (kind or DEFAULT_SPOT).strip().lower()
+    if name == SPOT_CUSTOM:
+        return f"SPOT {int(spot_x)} {int(spot_y)}"
+    if name not in SPOT_NAMED:
+        name = DEFAULT_SPOT
+    return f"SPOT {name}"
+
+
+def resolve_spot(
+    kind: str,
+    spot_x: int,
+    spot_y: int,
+    width: int,
+    height: int,
+) -> tuple[int, int]:
+    """Resolve a Spot to pixels inside a frame of ``width`` by ``height``."""
+    w = max(1, int(width))
+    h = max(1, int(height))
+    name = (kind or DEFAULT_SPOT).strip().lower()
+    if name == "tr":
+        return w - 1, 0
+    if name == "bl":
+        return 0, h - 1
+    if name == "br":
+        return w - 1, h - 1
+    if name == "center":
+        return w // 2, h // 2
+    if name == SPOT_CUSTOM:
+        return max(0, min(int(spot_x), w - 1)), max(0, min(int(spot_y), h - 1))
+    return 0, 0
+
+
+def spot_kind_code(kind: str) -> int:
+    """Runtime Spot kind used by ``BobSetSpot``."""
+    return int(SPOT_KIND_CODE.get((kind or DEFAULT_SPOT).strip().lower(), 0))
+
+
 def parse_bob_line(
     value: str,
     line_no: int,
@@ -374,6 +448,7 @@ def parse_bob_line(
         raise ScrError(
             f"line {line_no}: BOB must be "
             'NAME PREFAB label FROM "path" [FRAME name] X n Y n '
+            "[SPOT tl|tr|bl|br|center|x y] "
             "[VISIBLE yes|no] [PRIORITY n] [OPAQUE yes|no]"
         )
     name = match.group(1)
@@ -382,9 +457,10 @@ def parse_bob_line(
     frame = match.group(4) or match.group(5)
     x = int(match.group(6), 10)
     y = int(match.group(7), 10)
-    visible = True if match.group(8) is None else _parse_yes_no(match.group(8), line_no, "VISIBLE")
-    priority = 0 if match.group(9) is None else int(match.group(9), 10)
-    opaque = False if match.group(10) is None else _parse_yes_no(match.group(10), line_no, "OPAQUE")
+    spot_kind, spot_x, spot_y = parse_spot_match(match, line_no)
+    visible = True if match.group(11) is None else _parse_yes_no(match.group(11), line_no, "VISIBLE")
+    priority = 0 if match.group(12) is None else int(match.group(12), 10)
+    opaque = False if match.group(13) is None else _parse_yes_no(match.group(13), line_no, "OPAQUE")
     atlas = Path(source_path).suffix.lower() in ATLAS_SUFFIXES
     if atlas and not frame:
         raise ScrError(f"line {line_no}: atlas BOB needs FRAME <name>")
@@ -412,6 +488,9 @@ def parse_bob_line(
         visible=visible,
         priority=priority,
         opaque=opaque,
+        spot_kind=spot_kind,
+        spot_x=spot_x,
+        spot_y=spot_y,
     )
 
 
@@ -432,6 +511,7 @@ def format_bob_line(instance: BobInstance) -> str:
         [
             f"X {instance.x}",
             f"Y {instance.y}",
+            format_spot(instance.spot_kind, instance.spot_x, instance.spot_y),
             f"VISIBLE {'yes' if instance.visible else 'no'}",
             f"PRIORITY {instance.priority}",
             f"OPAQUE {'yes' if instance.opaque else 'no'}",
@@ -466,6 +546,7 @@ def parse_anim_line(
         raise ScrError(
             f"line {line_no}: ANIM must be "
             'NAME PREFAB label FROM "path.anim" X n Y n '
+            "[SPOT tl|tr|bl|br|center|x y] "
             "[VISIBLE yes|no] [PRIORITY n] [OPAQUE yes|no]"
         )
     name = match.group(1)
@@ -474,9 +555,10 @@ def parse_anim_line(
     frame = match.group(4) or match.group(5)
     x = int(match.group(6), 10)
     y = int(match.group(7), 10)
-    visible = True if match.group(8) is None else _parse_yes_no(match.group(8), line_no, "VISIBLE")
-    priority = 0 if match.group(9) is None else int(match.group(9), 10)
-    opaque = False if match.group(10) is None else _parse_yes_no(match.group(10), line_no, "OPAQUE")
+    spot_kind, spot_x, spot_y = parse_spot_match(match, line_no)
+    visible = True if match.group(11) is None else _parse_yes_no(match.group(11), line_no, "VISIBLE")
+    priority = 0 if match.group(12) is None else int(match.group(12), 10)
+    opaque = False if match.group(13) is None else _parse_yes_no(match.group(13), line_no, "OPAQUE")
     if frame:
         raise ScrError(f"line {line_no}: ANIM records do not take FRAME")
     if Path(source_path).suffix.lower() not in ANIM_SUFFIXES:
@@ -509,6 +591,9 @@ def parse_anim_line(
         visible=visible,
         priority=priority,
         opaque=opaque,
+        spot_kind=spot_kind,
+        spot_x=spot_x,
+        spot_y=spot_y,
         clip=clip,
     )
 
@@ -522,6 +607,7 @@ def format_anim_line(instance: AnimInstance) -> str:
             f'FROM "{instance.source_path}"',
             f"X {instance.x}",
             f"Y {instance.y}",
+            format_spot(instance.spot_kind, instance.spot_x, instance.spot_y),
             f"VISIBLE {'yes' if instance.visible else 'no'}",
             f"PRIORITY {instance.priority}",
             f"OPAQUE {'yes' if instance.opaque else 'no'}",
@@ -1411,6 +1497,16 @@ def _sorted_objects(doc: ScreenDoc) -> list[tuple[str, object]]:
     return [(kind, obj) for _, _, kind, obj in items]
 
 
+def _spot_assign_lines(handle_expr: str, instance: object) -> list[str]:
+    kind = spot_kind_code(getattr(instance, "spot_kind", DEFAULT_SPOT))
+    custom_x = int(getattr(instance, "spot_x", 0))
+    custom_y = int(getattr(instance, "spot_y", 0))
+    return [
+        f"        spot_x = BobSpotX({handle_expr}, {kind}, {custom_x}, {custom_y});",
+        f"        spot_y = BobSpotY({handle_expr}, {kind}, {custom_x}, {custom_y});",
+    ]
+
+
 def _emit_bob_paste(doc: ScreenDoc, lines: list[str]) -> None:
     for kind, instance in _sorted_objects(doc):
         if not instance.visible:
@@ -1418,16 +1514,20 @@ def _emit_bob_paste(doc: ScreenDoc, lines: list[str]) -> None:
         mode = 0 if instance.opaque else 1
         if kind == "bob":
             handle = doc.bob_handle(instance)
+            lines.extend(_spot_assign_lines(handle, instance))
             lines.append(
-                f"        call PasteBob({handle}, {instance.x}, {instance.y}, {mode});"
+                f"        call PasteBobSpot({handle}, {instance.x}, {instance.y}, {mode}, spot_x, spot_y);"
             )
             continue
         lines.extend(
             [
                 f'        obj_id = BobFind("{instance.name}");',
                 "        obj_frame = BobHandle(obj_id);",
-                f"        call PasteBob(obj_frame, {instance.x}, {instance.y}, {mode});",
             ]
+        )
+        lines.extend(_spot_assign_lines("obj_frame", instance))
+        lines.append(
+            f"        call PasteBobSpot(obj_frame, {instance.x}, {instance.y}, {mode}, spot_x, spot_y);"
         )
 
 
@@ -1539,9 +1639,13 @@ def export_has(doc: ScreenDoc, output_path: Path) -> str:
             [
                 "extern func LoadPalette(palette: ptr, count: int) -> int;",
                 "extern func CreateBob(descriptor_ptr: int, save_background: int) -> int;",
-                "extern func PasteBob(handle: int, x: int, y: int, mode: int) -> void;",
+                "extern func PasteBobSpot(handle: int, x: int, y: int, mode: int, spot_x: int, spot_y: int) -> void;",
+                "extern func BobSpotX(handle: int, kind: int, custom_x: int, custom_y: int) -> int;",
+                "extern func BobSpotY(handle: int, kind: int, custom_x: int, custom_y: int) -> int;",
                 "extern func BobCatalogRegister() -> int;",
                 "extern func BobRegister(name: ptr, handle: int, x: int, y: int, visible: int, priority: int, opaque: int) -> int;",
+                "extern func BobFind(name: ptr) -> int;",
+                "extern func BobSetSpot(id: int, kind: int, custom_x: int, custom_y: int) -> int;",
                 "extern func BobMgrReset() -> int;",
             ]
         )
@@ -1552,7 +1656,6 @@ def export_has(doc: ScreenDoc, output_path: Path) -> str:
                     "extern func AddBobAnimationFrame(animation: int, descriptor: int, delay: int) -> int;",
                     "extern func PlayBobAnimation(animation: int, mode: int) -> int;",
                     "extern func BobRegisterAnim(name: ptr, animation: int, x: int, y: int, visible: int, priority: int, opaque: int) -> int;",
-                    "extern func BobFind(name: ptr) -> int;",
                     "extern func BobHandle(id: int) -> int;",
                     "extern func BobDrawVisible() -> int;",
                     "extern func BobAdvanceAnims() -> int;",
@@ -1646,8 +1749,10 @@ def export_has(doc: ScreenDoc, output_path: Path) -> str:
             lines.append(f"        return {picture_call};")
 
     if doc.has_objects:
+        lines.append("        var obj_id: int;")
+        lines.append("        var spot_x: int;")
+        lines.append("        var spot_y: int;")
         if doc.has_anims:
-            lines.append("        var obj_id: int;")
             lines.append("        var obj_frame: int;")
         if doc.has_bobs:
             lines.extend(
@@ -1668,6 +1773,10 @@ def export_has(doc: ScreenDoc, output_path: Path) -> str:
                     "            return -1;",
                     "        }",
                     f'        if (BobRegister("{instance.name}", {handle}, {instance.x}, {instance.y}, {visible}, {instance.priority}, {opaque}) < 0) {{',
+                    "            return -1;",
+                    "        }",
+                    f'        obj_id = BobFind("{instance.name}");',
+                    f"        if (BobSetSpot(obj_id, {spot_kind_code(instance.spot_kind)}, {instance.spot_x}, {instance.spot_y}) < 0) {{",
                     "            return -1;",
                     "        }",
                 ]
@@ -1700,6 +1809,10 @@ def export_has(doc: ScreenDoc, output_path: Path) -> str:
                 [
                     f"        call PlayBobAnimation({handle}, {clip.play_mode});",
                     f'        if (BobRegisterAnim("{instance.name}", {handle}, {instance.x}, {instance.y}, {visible}, {instance.priority}, {opaque}) < 0) {{',
+                    "            return -1;",
+                    "        }",
+                    f'        obj_id = BobFind("{instance.name}");',
+                    f"        if (BobSetSpot(obj_id, {spot_kind_code(instance.spot_kind)}, {instance.spot_x}, {instance.spot_y}) < 0) {{",
                     "            return -1;",
                     "        }",
                 ]

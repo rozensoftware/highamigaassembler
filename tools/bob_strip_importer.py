@@ -160,8 +160,7 @@ def process_bob_strip(
             if isinstance(result, tuple) and len(result) >= 3 and isinstance(result[2], dict):
                 rel_path, label, meta = result
                 fixed_meta = dict(meta)
-                extra = 16 if add_word else 0
-                fixed_meta['width'] = frame_img.width + extra
+                fixed_meta['width'] = frame_img.width
                 fixed_meta['height'] = frame_img.height
                 fixed_meta['frame_width'] = frame_img.width
                 fixed_meta['frame_height'] = frame_img.height

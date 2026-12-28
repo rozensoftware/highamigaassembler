@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import QObject, QSettings, Signal
 
@@ -14,6 +15,9 @@ APP = "RozGEfAC"
 # File → recent project directories (full paths); same QSettings conf as other IDE prefs.
 RECENT_PROJECTS_KEY = "recent/projects"
 RECENT_PROJECTS_MAX = 5
+
+# View → dock enabled/disabled flags; global IDE layout, not per project.
+VIEW_WINDOWS_GROUP = "view/windows"
 
 
 def _as_bool(value: object, default: bool = False) -> bool:
@@ -59,6 +63,64 @@ class IdeSettings:
     emulator_extra_args: str = ""
 
 
+def clone_ide_settings(cfg: IdeSettings, **overrides: Any) -> IdeSettings:
+    """Copy IDE settings, optionally replacing selected fields."""
+    return replace(cfg, **overrides)
+
+
+def ide_settings_to_dict(cfg: IdeSettings) -> dict[str, Any]:
+    """Serialize IDE settings for a project-local JSON file."""
+    return {
+        "build_log_word_wrap": bool(cfg.build_log_word_wrap),
+        "musashi_runner": str(cfg.musashi_runner or ""),
+        "musashi_cpu": str(cfg.musashi_cpu or "68000"),
+        "musashi_cycle_budget": int(cfg.musashi_cycle_budget or 4_000_000),
+        "emulator_backend": normalize_emulator_backend(cfg.emulator_backend),
+        "emulator_fs_uae": str(cfg.emulator_fs_uae or ""),
+        "emulator_winuae": str(cfg.emulator_winuae or ""),
+        "emulator_kickstart": str(cfg.emulator_kickstart or ""),
+        "emulator_amiga_model": str(cfg.emulator_amiga_model or "A600"),
+        "emulator_keyboard_joystick": bool(cfg.emulator_keyboard_joystick),
+        "emulator_extra_args": str(cfg.emulator_extra_args or ""),
+    }
+
+
+def ide_settings_from_dict(data: object, fallback: IdeSettings) -> IdeSettings:
+    """Overlay a mapping onto ``fallback``; unknown keys are ignored."""
+    if not isinstance(data, dict):
+        return clone_ide_settings(fallback)
+    return IdeSettings(
+        build_log_word_wrap=_as_bool(
+            data.get("build_log_word_wrap", fallback.build_log_word_wrap),
+            fallback.build_log_word_wrap,
+        ),
+        musashi_runner=str(data.get("musashi_runner", fallback.musashi_runner) or ""),
+        musashi_cpu=str(data.get("musashi_cpu", fallback.musashi_cpu) or "68000"),
+        musashi_cycle_budget=_as_int(
+            data.get("musashi_cycle_budget", fallback.musashi_cycle_budget),
+            fallback.musashi_cycle_budget,
+        ),
+        emulator_backend=normalize_emulator_backend(
+            data.get("emulator_backend", fallback.emulator_backend)
+        ),
+        emulator_fs_uae=str(data.get("emulator_fs_uae", fallback.emulator_fs_uae) or ""),
+        emulator_winuae=str(data.get("emulator_winuae", fallback.emulator_winuae) or ""),
+        emulator_kickstart=str(
+            data.get("emulator_kickstart", fallback.emulator_kickstart) or ""
+        ),
+        emulator_amiga_model=str(
+            data.get("emulator_amiga_model", fallback.emulator_amiga_model) or "A600"
+        ),
+        emulator_keyboard_joystick=_as_bool(
+            data.get("emulator_keyboard_joystick", fallback.emulator_keyboard_joystick),
+            fallback.emulator_keyboard_joystick,
+        ),
+        emulator_extra_args=str(
+            data.get("emulator_extra_args", fallback.emulator_extra_args) or ""
+        ),
+    )
+
+
 def normalize_emulator_backend(value: object) -> str:
     raw = str(value or "").strip().lower().replace("_", "-")
     if raw in {"winuae", "win-uae"}:
@@ -70,24 +132,47 @@ def _normalize_project_path(path: Path | str) -> str:
     return str(Path(path).expanduser().resolve())
 
 
+def is_ephemeral_recent_path(path: Path | str) -> bool:
+    """True for pytest temp project folders that must not appear in File → recent."""
+    try:
+        resolved = Path(path).expanduser().resolve()
+    except OSError:
+        resolved = Path(str(path))
+    return any(part.startswith("pytest-of-") for part in resolved.parts)
+
+
+def _recent_path_items(raw: object) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return []
+        # Native INI storage may return one comma-separated string.
+        if "," in text and not Path(text).exists():
+            return [part.strip() for part in text.split(",") if part.strip()]
+        return [text]
+    try:
+        return [str(item) for item in list(raw)]
+    except TypeError:
+        return []
+
+
 def load_recent_projects() -> list[str]:
     """Return stored recent project roots (full paths, MRU first). Does not prune."""
     settings = QSettings(ORG, APP)
     raw = settings.value(RECENT_PROJECTS_KEY, [])
-    if raw is None:
-        return []
-    if isinstance(raw, str):
-        items = [raw] if raw.strip() else []
-    else:
-        try:
-            items = list(raw)
-        except TypeError:
-            items = []
     out: list[str] = []
     seen: set[str] = set()
-    for item in items:
+    for item in _recent_path_items(raw):
         text = str(item or "").strip()
-        if not text or text in seen:
+        if not text:
+            continue
+        try:
+            text = _normalize_project_path(text)
+        except OSError:
+            pass
+        if text in seen:
             continue
         seen.add(text)
         out.append(text)
@@ -111,9 +196,11 @@ def save_recent_projects(paths: list[str]) -> None:
 
 
 def prune_missing_recent_projects() -> list[str]:
-    """Drop roots that are no longer directories; persist if anything changed."""
+    """Drop missing dirs; also drop pytest temp folders from the real IDE conf."""
     current = load_recent_projects()
     kept = [p for p in current if Path(p).is_dir()]
+    if ORG == "Rozensoftware" and APP == "RozGEfAC":
+        kept = [p for p in kept if not is_ephemeral_recent_path(p)]
     if kept != current:
         save_recent_projects(kept)
     return kept
@@ -133,12 +220,49 @@ def remove_recent_project(path: Path | str) -> list[str]:
 
 def remember_recent_project(path: Path | str) -> list[str]:
     """Push project root to MRU front; drop duplicates; trim to max (oldest last)."""
-    root = _normalize_project_path(path)
-    items = [p for p in load_recent_projects() if p != root]
+    root_path = Path(path).expanduser()
+    if not root_path.is_dir():
+        return prune_missing_recent_projects()
+    if (
+        ORG == "Rozensoftware"
+        and APP == "RozGEfAC"
+        and is_ephemeral_recent_path(root_path)
+    ):
+        return prune_missing_recent_projects()
+    root = _normalize_project_path(root_path)
+    items = [p for p in prune_missing_recent_projects() if p != root]
     items.insert(0, root)
     items = items[:RECENT_PROJECTS_MAX]
     save_recent_projects(items)
     return items
+
+
+def load_view_windows() -> dict[str, bool]:
+    """Return saved View window flags keyed by dock id. Empty if none stored."""
+    settings = QSettings(ORG, APP)
+    settings.beginGroup(VIEW_WINDOWS_GROUP)
+    out: dict[str, bool] = {}
+    for key in settings.childKeys():
+        name = str(key or "").strip()
+        if not name:
+            continue
+        out[name] = _as_bool(settings.value(key), True)
+    settings.endGroup()
+    return out
+
+
+def save_view_windows(windows: dict[str, bool]) -> None:
+    """Persist the global View window enabled/disabled layout."""
+    settings = QSettings(ORG, APP)
+    settings.beginGroup(VIEW_WINDOWS_GROUP)
+    settings.remove("")
+    for key, value in sorted(windows.items()):
+        name = str(key or "").strip()
+        if not name:
+            continue
+        settings.setValue(name, bool(value))
+    settings.endGroup()
+    settings.sync()
 
 
 def load_ide_settings() -> IdeSettings:
@@ -202,8 +326,10 @@ class IdeSettingsService(QObject):
         self._settings = load_ide_settings()
         self.changed.emit()
 
-    def update(self, cfg: IdeSettings) -> None:
-        self._settings = IdeSettings(
+    def apply(self, cfg: IdeSettings, *, persist_global: bool = False) -> None:
+        """Replace live settings. Project overlays skip the machine QSettings."""
+        self._settings = clone_ide_settings(
+            cfg,
             build_log_word_wrap=bool(cfg.build_log_word_wrap),
             musashi_runner=str(cfg.musashi_runner or ""),
             musashi_cpu=str(cfg.musashi_cpu or "68000"),
@@ -216,25 +342,14 @@ class IdeSettingsService(QObject):
             emulator_keyboard_joystick=bool(cfg.emulator_keyboard_joystick),
             emulator_extra_args=str(cfg.emulator_extra_args or ""),
         )
-        save_ide_settings(self._settings)
+        if persist_global:
+            save_ide_settings(self._settings)
         self.changed.emit()
+
+    def update(self, cfg: IdeSettings) -> None:
+        self.apply(cfg, persist_global=True)
 
     def set_build_log_word_wrap(self, enabled: bool) -> None:
         if self._settings.build_log_word_wrap == enabled:
             return
-        cur = self._settings
-        self.update(
-            IdeSettings(
-                build_log_word_wrap=enabled,
-                musashi_runner=cur.musashi_runner,
-                musashi_cpu=cur.musashi_cpu,
-                musashi_cycle_budget=cur.musashi_cycle_budget,
-                emulator_backend=cur.emulator_backend,
-                emulator_fs_uae=cur.emulator_fs_uae,
-                emulator_winuae=cur.emulator_winuae,
-                emulator_kickstart=cur.emulator_kickstart,
-                emulator_amiga_model=cur.emulator_amiga_model,
-                emulator_keyboard_joystick=cur.emulator_keyboard_joystick,
-                emulator_extra_args=cur.emulator_extra_args,
-            )
-        )
+        self.update(clone_ide_settings(self._settings, build_log_word_wrap=enabled))

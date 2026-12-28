@@ -1,9 +1,11 @@
 // Named BOB manager above CreateBob / PasteBob / DestroyBob.
 // Names are NUL-terminated strings. Ids are small integers; 0 and -1 mean none.
-// BobMove stores x/y only. BobDrawVisible advances animation slots with
-// AnimateBob, then pastes visible managed BOBs, lowest priority first, and
-// remembers each pasted rectangle. BobEraseVisible restores those rectangles
-// from a clean backdrop captured by ScrCaptureBackdrop.
+// BobMove stores the Spot origin x/y only. BobDrawVisible advances animation
+// slots with AnimateBob, then pastes visible managed BOBs with PasteBobSpot,
+// lowest priority first, and remembers each pasted visual rectangle.
+// BobEraseVisible restores those rectangles from a clean backdrop captured
+// by ScrCaptureBackdrop. Named Spot presets follow the current visible frame
+// size, not the padded blit width.
 // Cap live slots at 32 for A600.
 // Call HeapInit() once after TakeSystem() before CreateBob.
 // This module does not call TakeSystem and has no frame loop.
@@ -13,6 +15,12 @@
 
 const BOB_MGR_MAX = 32;
 const BOB_MGR_PREFABS = 256;
+const BOB_SPOT_TL = 0;
+const BOB_SPOT_TR = 1;
+const BOB_SPOT_BL = 2;
+const BOB_SPOT_BR = 3;
+const BOB_SPOT_CENTER = 4;
+const BOB_SPOT_CUSTOM = 5;
 
 extern func CreateBob(descriptor_ptr: int, save_background: int) -> int;
 extern func PasteBob(handle: int, x: int, y: int, mode: int) -> void;
@@ -20,6 +28,7 @@ extern func DestroyBob(handle: int) -> void;
 extern func AnimateBob(animation: int) -> int;
 extern func DestroyBobAnimation(animation: int) -> void;
 extern func GetBobWidth(handle: int) -> int;
+extern func GetBobVisibleWidth(handle: int) -> int;
 extern func GetBobHeight(handle: int) -> int;
 extern func BlitScreenRect(source: ptr, x: int, y: int, w: int, h: int) -> int;
 extern func GetScreenBufferId() -> int;
@@ -38,6 +47,10 @@ public BobMove;
 public BobGetX;
 public BobGetY;
 public BobSetVisible;
+public BobSetSpot;
+public BobSpotX;
+public BobSpotY;
+public PasteBobSpot;
 public BobInstantiate;
 public BobInstantiateAs;
 public BobDestroy;
@@ -65,6 +78,9 @@ bss bob_mgr_bss:
     bm_name.l[32]
     bm_x.l[32]
     bm_y.l[32]
+    bm_spot_kind.l[32]
+    bm_spot_x.l[32]
+    bm_spot_y.l[32]
     bm_priority.l[32]
     bm_order.l[32]
     bm_prefab_used.b[256]
@@ -131,6 +147,9 @@ code bob_manager:
         bm_name[slot] = 0;
         bm_x[slot] = 0;
         bm_y[slot] = 0;
+        bm_spot_kind[slot] = 0;
+        bm_spot_x[slot] = 0;
+        bm_spot_y[slot] = 0;
         bm_priority[slot] = 0;
     }
 
@@ -311,6 +330,9 @@ code bob_manager:
         bm_name[slot] = name;
         bm_x[slot] = x;
         bm_y[slot] = y;
+        bm_spot_kind[slot] = 0;
+        bm_spot_x[slot] = 0;
+        bm_spot_y[slot] = 0;
         bm_priority[slot] = priority;
         if (visible != 0) {
             bm_visible[slot] = 1;
@@ -361,6 +383,9 @@ code bob_manager:
         bm_name[slot] = name;
         bm_x[slot] = x;
         bm_y[slot] = y;
+        bm_spot_kind[slot] = 0;
+        bm_spot_x[slot] = 0;
+        bm_spot_y[slot] = 0;
         bm_priority[slot] = priority;
         if (visible != 0) {
             bm_visible[slot] = 1;
@@ -451,6 +476,110 @@ code bob_manager:
         } else {
             bm_visible[slot] = 0;
         }
+        return 0;
+    }
+
+    proc BobSpotX(handle: int, kind: int, custom_x: int, custom_y: int) -> int
+    {
+        var w: int;
+
+        w = GetBobVisibleWidth(handle);
+        if (kind == BOB_SPOT_TR) {
+            if (w > 0) {
+                return w - 1;
+            }
+            return 0;
+        }
+        if (kind == BOB_SPOT_BR) {
+            if (w > 0) {
+                return w - 1;
+            }
+            return 0;
+        }
+        if (kind == BOB_SPOT_CENTER) {
+            return w / 2;
+        }
+        if (kind == BOB_SPOT_CUSTOM) {
+            if (custom_x < 0) {
+                return 0;
+            }
+            if (w > 0) {
+                if (custom_x >= w) {
+                    return w - 1;
+                }
+            }
+            return custom_x;
+        }
+        return 0;
+    }
+
+    proc BobSpotY(handle: int, kind: int, custom_x: int, custom_y: int) -> int
+    {
+        var h: int;
+
+        h = GetBobHeight(handle);
+        if (kind == BOB_SPOT_BL) {
+            if (h > 0) {
+                return h - 1;
+            }
+            return 0;
+        }
+        if (kind == BOB_SPOT_BR) {
+            if (h > 0) {
+                return h - 1;
+            }
+            return 0;
+        }
+        if (kind == BOB_SPOT_CENTER) {
+            return h / 2;
+        }
+        if (kind == BOB_SPOT_CUSTOM) {
+            if (custom_y < 0) {
+                return 0;
+            }
+            if (h > 0) {
+                if (custom_y >= h) {
+                    return h - 1;
+                }
+            }
+            return custom_y;
+        }
+        return 0;
+    }
+
+    proc PasteBobSpot(handle: int, x: int, y: int, mode: int, spot_x: int, spot_y: int) -> void
+    {
+        var draw_x: int;
+        var draw_y: int;
+
+        draw_x = x - spot_x;
+        draw_y = y - spot_y;
+        if (draw_x < 0) {
+            return;
+        }
+        if (draw_y < 0) {
+            return;
+        }
+        call PasteBob(handle, draw_x, draw_y, mode);
+    }
+
+    proc BobSetSpot(id: int, kind: int, custom_x: int, custom_y: int) -> int
+    {
+        var slot: int;
+
+        slot = BobSlotOf(id);
+        if (slot < 0) {
+            return -1;
+        }
+        if (kind < BOB_SPOT_TL) {
+            return -1;
+        }
+        if (kind > BOB_SPOT_CUSTOM) {
+            return -1;
+        }
+        bm_spot_kind[slot] = kind;
+        bm_spot_x[slot] = custom_x;
+        bm_spot_y[slot] = custom_y;
         return 0;
     }
 
@@ -589,6 +718,8 @@ code bob_manager:
         var slot: int;
         var mode: int;
         var frame: int;
+        var spot_x: int;
+        var spot_y: int;
 
         n = 0;
         for i = 0 to 31 {
@@ -628,7 +759,9 @@ code bob_manager:
             frame = bm_handle[slot];
             if (frame != 0) {
                 if (frame != -1) {
-                    call PasteBob(frame, bm_x[slot], bm_y[slot], mode);
+                    spot_x = BobSpotX(frame, bm_spot_kind[slot], bm_spot_x[slot], bm_spot_y[slot]);
+                    spot_y = BobSpotY(frame, bm_spot_kind[slot], bm_spot_x[slot], bm_spot_y[slot]);
+                    call PasteBobSpot(frame, bm_x[slot], bm_y[slot], mode, spot_x, spot_y);
                 }
             }
             i = i + 1;
@@ -656,6 +789,10 @@ code bob_manager:
         var idx: int;
         var dirty: int;
         var handle: int;
+        var draw_x: int;
+        var draw_y: int;
+        var spot_x: int;
+        var spot_y: int;
 
         if (backdrop == 0) {
             return -1;
@@ -671,16 +808,26 @@ code bob_manager:
                         if (bm_visible[slot] == 0) {
                             dirty = 1;
                         } else {
-                            if (bm_rx[idx] != bm_x[slot]) {
+                            handle = bm_handle[slot];
+                            draw_x = bm_x[slot];
+                            draw_y = bm_y[slot];
+                            if (handle != 0) {
+                                if (handle != -1) {
+                                    spot_x = BobSpotX(handle, bm_spot_kind[slot], bm_spot_x[slot], bm_spot_y[slot]);
+                                    spot_y = BobSpotY(handle, bm_spot_kind[slot], bm_spot_x[slot], bm_spot_y[slot]);
+                                    draw_x = bm_x[slot] - spot_x;
+                                    draw_y = bm_y[slot] - spot_y;
+                                }
+                            }
+                            if (bm_rx[idx] != draw_x) {
                                 dirty = 1;
                             }
-                            if (bm_ry[idx] != bm_y[slot]) {
+                            if (bm_ry[idx] != draw_y) {
                                 dirty = 1;
                             }
                             if (bm_rhandle[idx] != bm_handle[slot]) {
                                 dirty = 1;
                             }
-                            handle = bm_handle[slot];
                             if (handle != 0) {
                                 if (handle != -1) {
                                     if (bm_rw[idx] != GetBobWidth(handle)) {
@@ -714,6 +861,10 @@ code bob_manager:
         var slot: int;
         var idx: int;
         var handle: int;
+        var draw_x: int;
+        var draw_y: int;
+        var spot_x: int;
+        var spot_y: int;
 
         for slot = 0 to 31 {
             idx = BobRectIndex(slot);
@@ -727,11 +878,19 @@ code bob_manager:
                     handle = bm_handle[slot];
                     if (handle != 0) {
                         if (handle != -1) {
-                            bm_rx[idx] = bm_x[slot];
-                            bm_ry[idx] = bm_y[slot];
-                            bm_rw[idx] = GetBobWidth(handle);
-                            bm_rh[idx] = GetBobHeight(handle);
-                            bm_rhandle[idx] = handle;
+                            spot_x = BobSpotX(handle, bm_spot_kind[slot], bm_spot_x[slot], bm_spot_y[slot]);
+                            spot_y = BobSpotY(handle, bm_spot_kind[slot], bm_spot_x[slot], bm_spot_y[slot]);
+                            draw_x = bm_x[slot] - spot_x;
+                            draw_y = bm_y[slot] - spot_y;
+                            if (draw_x >= 0) {
+                                if (draw_y >= 0) {
+                                    bm_rx[idx] = draw_x;
+                                    bm_ry[idx] = draw_y;
+                                    bm_rw[idx] = GetBobWidth(handle);
+                                    bm_rh[idx] = GetBobHeight(handle);
+                                    bm_rhandle[idx] = handle;
+                                }
+                            }
                         }
                     }
                 }

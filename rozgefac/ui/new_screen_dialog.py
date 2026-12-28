@@ -17,9 +17,14 @@ from PySide6.QtWidgets import (
 )
 
 from rozgefac.services.asset_registry import copy_into_assets, ensure_assets_scaffold
+from rozgefac.services.project_screen_mode import (
+    MODE_HIRES,
+    MODE_LORES,
+    MODE_MISMATCH_MESSAGE,
+    locked_screen_mode_for_root,
+    resolve_project_screen_mode,
+)
 
-MODE_LORES = "320x256x32"
-MODE_HIRES = "640x256x16"
 IMAGE_SUFFIXES = {".png", ".iff", ".ilbm", ".lbm"}
 
 
@@ -126,6 +131,10 @@ def write_configured_screen(
     if existing is not None:
         raise FileExistsError(str(existing))
 
+    locked = locked_screen_mode_for_root(project_root)
+    if locked and mode != locked:
+        raise ValueError(MODE_MISMATCH_MESSAGE)
+
     ensure_assets_scaffold(project_root)
     dest = screen_asset_path(project_root, ident)
     lines = [f"SCREEN {ident}", "FORMAT 1", f"MODE {mode}"]
@@ -195,6 +204,18 @@ class ScreenConfigForm(QWidget):
         self._mode = QComboBox()
         self._mode.addItem(MODE_LORES, MODE_LORES)
         self._mode.addItem(MODE_HIRES, MODE_HIRES)
+        locked = locked_screen_mode_for_root(self._root)
+        if locked:
+            self._mode.setCurrentIndex(0 if locked == MODE_LORES else 1)
+            self._mode.setEnabled(False)
+            self._mode.setToolTip(
+                "Screen mode is locked for this project. "
+                "Create a new project to use a different playfield."
+            )
+        elif resolve_project_screen_mode(self._root).mixed:
+            self._mode.setToolTip(
+                "This project mixes screen modes. Create a new project to drop the unused playfield."
+            )
         self._bg_kind = QComboBox()
         self._bg_kind.addItem("Color", "color")
         self._bg_kind.addItem("Image", "image")

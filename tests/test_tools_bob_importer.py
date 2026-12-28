@@ -67,13 +67,15 @@ class TestAssemblyEmission:
 
         assert data_words(asm, "test_bob_data")[:2] == ["16", "3"]
 
-    def test_add_word_widens_the_stored_header_width_by_16(self, tmp_path: Path):
+    def test_add_word_widens_blit_width_and_keeps_visible_header(self, tmp_path: Path):
         png = make_png(tmp_path / "bob.png", 16, 2)
         plain = export_bob_asm(str(png), "test_bob", planes=2, add_word=False)
         widened = export_bob_asm(str(png), "test_bob", planes=2, add_word=True)
 
         assert data_words(plain, "test_bob_data")[:2] == ["16", "2"]
-        assert data_words(widened, "test_bob_data")[:2] == ["32", "2"]
+        assert data_words(widened, "test_bob_data")[:2] == ["16", "2"]
+        assert "converted width=32px" in widened
+        assert "\tDC.W\t32, 2," in widened
 
     def test_non_multiple_of_16_width_rounds_up_but_header_keeps_original(self, tmp_path: Path):
         png = make_png(tmp_path / "bob.png", 20, 2)

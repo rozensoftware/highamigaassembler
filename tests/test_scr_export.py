@@ -339,6 +339,47 @@ def test_format3_parse_and_roundtrip(tmp_path):
     assert again.bob_instances[1].name == "player_2"
 
 
+def test_format3_spot_parse_roundtrip_and_export(tmp_path):
+    _write_bob_png(tmp_path / "player.png")
+    body = (
+        "SCREEN room\nFORMAT 3\nMODE 320x256x32\nBACKGROUND COLOR 0\n"
+        "DOUBLEBUFFER no\n"
+        'BOB hero PREFAB player FROM "player.png" X 40 Y 80\n'
+        'BOB mid PREFAB player FROM "player.png" X 50 Y 90 SPOT center\n'
+        'BOB pin PREFAB player FROM "player.png" X 60 Y 100 SPOT 4 12\n'
+    )
+    path = _write_scr(tmp_path / "room.scr", body)
+    doc = load_scr(path)
+    assert doc.bob_instances[0].spot_kind == "tl"
+    assert doc.bob_instances[1].spot_kind == "center"
+    assert doc.bob_instances[2].spot_kind == "custom"
+    assert doc.bob_instances[2].spot_x == 4
+    assert doc.bob_instances[2].spot_y == 12
+    dumped = dump_scr(doc)
+    assert "SPOT tl" in dumped
+    assert "SPOT center" in dumped
+    assert "SPOT 4 12" in dumped
+    again = parse_scr_text(dumped, path)
+    assert again.bob_instances[1].spot_kind == "center"
+    assert again.bob_instances[2].spot_x == 4
+    text = export_has(doc, tmp_path / "room.has")
+    assert "BobSetSpot(obj_id, 4, 0, 0)" in text
+    assert "BobSetSpot(obj_id, 5, 4, 12)" in text
+    assert "BobSpotX(scr_room_bob_mid, 4, 0, 0)" in text
+    assert "call PasteBobSpot(scr_room_bob_mid, 50, 90, 1, spot_x, spot_y);" in text
+    assert "call PasteBobSpot(scr_room_bob_pin, 60, 100, 1, spot_x, spot_y);" in text
+
+
+def test_format3_rejects_negative_spot(tmp_path):
+    _write_bob_png(tmp_path / "player.png")
+    body = (
+        "SCREEN room\nFORMAT 3\nMODE 320x256x32\nBACKGROUND COLOR 0\n"
+        'BOB hero PREFAB player FROM "player.png" X 8 Y 8 SPOT -1 0\n'
+    )
+    with pytest.raises(ScrError, match="SPOT"):
+        parse_scr_text(body, tmp_path / "room.scr")
+
+
 def test_format3_defaults_and_single_buffer(tmp_path):
     _write_bob_png(tmp_path / "player.png")
     path = _write_scr(
@@ -352,6 +393,7 @@ def test_format3_defaults_and_single_buffer(tmp_path):
     assert doc.bob_instances[0].visible is True
     assert doc.bob_instances[0].priority == 0
     assert doc.bob_instances[0].opaque is False
+    assert doc.bob_instances[0].spot_kind == "tl"
 
 
 def test_format3_bob_export_creates_and_pastes(tmp_path):
@@ -360,11 +402,12 @@ def test_format3_bob_export_creates_and_pastes(tmp_path):
     text = export_has(load_scr(path), tmp_path / "mine_room.has")
     assert "extern var player: int;" in text
     assert "CreateBob(&player, 0)" in text
-    assert "call PasteBob(scr_mine_room_bob_player_2, 90, 80, 0);" not in text
-    assert "call PasteBob(scr_mine_room_bob_player, 40, 80, 1);" in text
+    assert "PasteBobSpot(scr_mine_room_bob_player_2, 90, 80, 0, spot_x, spot_y);" not in text
+    assert "call PasteBobSpot(scr_mine_room_bob_player, 40, 80, 1, spot_x, spot_y);" in text
     assert "call SwapScreen();" in text
     assert "public scr_mine_room_release;" in text
     assert 'BobRegister("player", scr_mine_room_bob_player, 40, 80, 1, 10, 0)' in text
+    assert "BobSetSpot(obj_id, 0, 0, 0)" in text
     assert "BobCatalogRegister()" in text
     assert "call BobMgrReset();" in text
     assert "call DestroyBob(scr_mine_room_bob_player);" not in text
@@ -383,8 +426,8 @@ def test_format3_priority_pastes_highest_last(tmp_path):
     )
     path = _write_scr(tmp_path / "room.scr", body)
     text = export_has(load_scr(path), tmp_path / "room.has")
-    low = text.index("call PasteBob(scr_room_bob_low, 10, 10, 1);")
-    high = text.index("call PasteBob(scr_room_bob_high, 12, 12, 1);")
+    low = text.index("call PasteBobSpot(scr_room_bob_low, 10, 10, 1, spot_x, spot_y);")
+    high = text.index("call PasteBobSpot(scr_room_bob_high, 12, 12, 1, spot_x, spot_y);")
     assert low < high
     assert "ScrShowColorOnce(0)" in text
     assert "call SwapScreen();" not in text
@@ -637,15 +680,22 @@ def test_bob_manager_and_name_api_compile_on_both_cpus(tmp_path, cpu):
                 "extern func BobInstantiateAs(prefab_name: ptr, instance_name: ptr, x: int, y: int) -> int;",
                 "extern func BobDestroy(id: int) -> int;",
                 "extern func BobDrawVisible() -> int;",
+                "extern func BobSetSpot(id: int, kind: int, custom_x: int, custom_y: int) -> int;",
+                "extern func PasteBobSpot(handle: int, x: int, y: int, mode: int, spot_x: int, spot_y: int) -> void;",
+                "extern func BobHandle(id: int) -> int;",
                 "extern var player: int;",
                 "code probe:",
                 "    proc main() -> int {",
                 "        var id: int;",
+                "        var handle: int;",
                 "        call BobRegisterPrefab(\"player\", &player);",
                 "        id = BobFind(\"player\");",
                 "        call BobMove(id, 12, 20);",
                 "        id = BobInstantiate(\"player\", 8, 8);",
                 "        id = BobInstantiateAs(\"player\", \"hero\", 16, 16);",
+                "        call BobSetSpot(id, 4, 0, 0);",
+                "        handle = BobHandle(id);",
+                "        call PasteBobSpot(handle, 16, 16, 1, 8, 8);",
                 "        call BobDrawVisible();",
                 "        call BobDestroy(id);",
                 "        call BobMgrReset();",
@@ -723,7 +773,9 @@ def test_format3_anim_parse_and_roundtrip(tmp_path):
     assert doc.anim_instances[0].clip.delay == 4
     again = parse_scr_text(dump_scr(doc), path)
     assert again.anim_instances[0].x == 40
+    assert again.anim_instances[0].spot_kind == "tl"
     assert "ANIM walker" in dump_scr(doc)
+    assert "SPOT tl" in dump_scr(doc)
 
 
 def test_format3_rejects_duplicate_bob_and_anim_names(tmp_path):

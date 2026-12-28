@@ -136,12 +136,8 @@ PrintToBob:
     beq.s .ptb_no_addw
     addi.w #16,d2
 .ptb_no_addw:
-    ; header_w = pixel_w (+16 if add_word)
+    ; header_w = visible pixel width. add_word widens conv_w only.
     move.w d1,d3
-    btst #1,d0
-    beq.s .ptb_hdr_ok
-    addi.w #16,d3
-.ptb_hdr_ok:
     ; d2=conv_w d3=header_w d6=planes d7=len
 
     move.w d2,d4

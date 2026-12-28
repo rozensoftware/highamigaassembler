@@ -37,7 +37,13 @@ def apply_project_libraries(
         if name:
             cfg.main_has = name
     project.set_toolchain(cfg)
-    write_rozgefac_mk(project.root, cfg)
+    state = project.screen_mode_state()
+    write_rozgefac_mk(
+        project.root,
+        cfg,
+        screen_mode=state.mode,
+        screen_mode_mixed=state.mixed,
+    )
 
 
 class ProjectPropertiesDialog(QDialog):
@@ -57,6 +63,16 @@ class ProjectPropertiesDialog(QDialog):
         form.addRow("Name", self._name)
         form.addRow("Folder", self._root)
         form.addRow("Main HAS file", self._main_has)
+        state = project.screen_mode_state()
+        if state.mixed:
+            mode_text = "Mixed 320x256x32 and 640x256x16"
+        else:
+            mode_text = project.screen_mode()
+        self._screen_mode = QLabel(mode_text)
+        self._screen_mode.setToolTip(
+            "Screen mode is locked. Create a new project to use a different playfield."
+        )
+        form.addRow("Screen mode", self._screen_mode)
         layout.addLayout(form)
 
         hint = QLabel(

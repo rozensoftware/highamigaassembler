@@ -13,12 +13,14 @@ Windows later.
 - Themed dock host + plugins (Welcome, Project, Properties, HAS editor, **Screen** editor, **Animation** editor, **BOBs**, **68000 Assembly** editor, Build Log, **Terminal**, CPU Debug)
 - **Terminal** — interactive host shell beside Build Log (Linux: `bash`; Windows `cmd.exe` later). Starts in the project folder; opening or switching a project restarts the shell there. Ctrl+Shift+C / Ctrl+Shift+V copy and paste; **Restart** relaunches the session
 - **Project filter** — All (includes `build/` / `.s`) / Sources (`.has`, `.scr`, and `.anim`) / Assembly (`.s` only) / Assets
-- **Screen editor** — double-click a `.scr` in the Project tree to pick mode and background, load a 16 or 32 pixel tileset, paint a lores maze, and place BOBs and animations. The editor selects one tile, one placed BOB or animation, or nothing, and shows **Selected:**…. A canvas click paints only while a tile or erase is selected. Placed animations play on the canvas at 50 Hz. A color background selects a color-register index (`COLOR 0`..`COLOR 31` lores, `COLOR 0`..`COLOR 15` hires). A background picture is converted to the screen mode on a canvas of that resolution: a smaller picture keeps its size and is centered, and a larger picture is scaled down to fit. **Add Asset…** Kind **Screen** configures a new `assets/<name>.scr` (mode, background, optional tileset) and writes `assets/<name>.has` with `init` / `action` / `destroy` if that companion is missing. Double-click the companion `.has` to edit screen logic. Hires screens keep mode and background only, and can still hold BOBs. **Double buffered** chooses whether init paints the placed objects into both chip buffers.
+- **Screen editor** — double-click a `.scr` in the Project tree to edit the background of the locked project screen mode, load a 16 or 32 pixel tileset, paint a lores maze, and place BOBs and animations. The editor selects one tile, one placed BOB or animation, or nothing, and shows **Selected:**…. A canvas click paints only while a tile or erase is selected. Placed animations play on the canvas at 50 Hz. Uncheck **Show Animation** in the Screen panel to stop that playback while editing. A color background selects a color-register index (`COLOR 0`..`COLOR 31` lores, `COLOR 0`..`COLOR 15` hires). A background picture is converted to the screen mode on a canvas of that resolution: a smaller picture keeps its size and is centered, and a larger picture is scaled down to fit. **Add Asset…** Kind **Screen** configures a new `assets/<name>.scr` (project mode, background, optional tileset) and writes `assets/<name>.has` with `init` / `action` / `destroy` if that companion is missing. Double-click the companion `.has` to edit screen logic. Hires screens keep mode and background only, and can still hold BOBs. **Double buffered** chooses whether init paints the placed objects into both chip buffers.
 - **Animation editor** — **Add Asset…** Kind **Animation** writes `assets/<name>.anim` and opens it. Drag linked BOBs or atlas frames onto the strip, or click a prefab in the **BOBs** dock and then **Add frame**. Set delay and Loop / One shot, then Play to preview at 50 Hz. Animations are not `#import` entries.
-- **BOBs** dock — lists linked `#import bob` assets, atlas frames, and saved `.anim` clips. Drag a prefab onto the Screen editor, or click the prefab and then click the canvas. Drag a placed object to move it. Click it to edit Name, Visible, Priority, and Opaque. Name must stay a unique HAS identifier on that screen. Delete removes the selected object. Checking or unchecking atlas frames in **Properties** updates the atlas `#import` and this list.
+- **BOBs** dock — lists linked `#import bob` assets, atlas frames, and saved `.anim` clips. Drag a prefab onto the Screen editor, or click the prefab and then click the canvas. Left-click a placed object to select and move it. Right-click it to edit Name, Visible, Priority, Opaque, and Spot. Spot is the rendering origin: corners, center, or a pixel on the preview. `X`,`Y` are that origin. Name must stay a unique HAS identifier on that screen. Delete removes the selected object. Checking or unchecking atlas frames in **Properties** updates the atlas `#import` and this list.
 - Asset preview: PNG/JPEG/GIF/BMP/IFF; audio: WAV/MP3/8SVX (MOD stub)
 - **HAS toolchain** preferences (source tree vs wheel + lib root)
-- **New Project** wizard → `Makefile` + `rozgefac.mk` + `rozgefac_assets.has` + `assets/` + `main.has` + `screen_main.has`
+- **Project editor settings** — opening a project writes `rozgefac-ide.json` in the project folder with Preferences (General / Musashi / Emulator); reopening the project restores them
+- **View windows** — enabled/disabled docks are one global layout in the IDE conf (`QSettings`); hiding Terminal or Welcome is remembered for the IDE, not per project
+- **New Project** wizard → `Makefile` + `rozgefac.mk` + `rozgefac_assets.has` + `assets/` + `main.has` + `screen_main.has`. The wizard locks one screen mode, `320x256x32` or `640x256x16`. A different playfield needs a new project.
 - **Add / remove assets** → `#import` in managed `rozgefac_assets.has` (no Makefile media rules)
 - **Import options UI** — kind-specific controls in Add Asset and the **Properties** dock (Play / Stop / Apply)
 - **Build Project** via `make all` (Ctrl+B); **Clean** stays `make clean`. If the Makefile declares extra `.PHONY` targets (`compile`, `assemble`, `link`, `adf`, `help`, `run`, …), **Build → Targets** lists them so one can be built. Compile Current HAS (Ctrl+Shift+B) remains the single-file fallback
@@ -26,7 +28,7 @@ Windows later.
 - **Run in Emulator** (Linux) — Run → Run in Emulator (Ctrl+Shift+F5): `make` → bootable ADF → kill-and-relaunch IDE-owned **FS-UAE** or **WinUAE** (prefs); Stop Emulator kills that process
 - Save / Save As / New HAS File
 - **Assembly (`.s`)** — Mot/vasm syntax colors (mnemonics vs directives, `;` comments, registers); edit and save; open from Project → Assembly filter
-- **File → recent projects** — last 5 project directories (full paths) in the IDE conf (`QSettings`); missing dirs are dropped; oldest falls off when full
+- **File → recent projects** — last 5 project directories (full paths) in the IDE conf (`QSettings`). Opening a project inserts that path at the front if it is not already listed. Missing dirs are dropped; oldest falls off when full. Test temp folders are not kept in the menu
 
 Not yet: hardware sprite placement, Windows packaging, UAE source debugger.
 
@@ -51,6 +53,8 @@ installing the IDE dependencies:
 - **Emulator** — backend (FS-UAE or WinUAE); Path switches with the backend (empty → discover `fs-uae` / `winuae` on `PATH`); retail Kickstart ROM mapped at `$F80000` (required), Amiga model (default A600), keyboard joystick (cursors + Right Ctrl/Alt fire, on by default), optional extra CLI args
 - **HAS Toolchain** — compiler mode and paths:
 
+With a project open, Preferences (General / Musashi / Emulator) are saved to `rozgefac-ide.json` in that project folder and restored the next time the project opens. The machine-wide IDE conf remains the fallback when no project is open. **View** window on/off flags stay in that IDE conf as one layout for every project.
+
 | Mode | Compiler | Libs / tools |
 |------|----------|----------------|
 | Source tree | `PYTHONPATH=<HAS_ROOT>` + `python -m hasc.cli` | `<HAS_ROOT>/lib`, `<HAS_ROOT>/tools` |
@@ -59,8 +63,8 @@ installing the IDE dependencies:
 ## Makefile + assets policy
 
 - User **`Makefile`**: yours to edit; template `include`s `rozgefac.mk` and depends on `rozgefac_assets.has` + `assets/*`. A new-project Makefile also exports `*.scr` and `assets/*.scr`, writes a missing companion `<name>.has`, generates `screen_dispatch.has`, compiles `screen_main.has` and `screen_runtime.has`, and links those objects. The stock Makefile links `tilemap` whenever the project has a `.scr`, because the screen runtime stamps maze cells with `BlitTile`. It links `bob` and `bob_animation`, compiles `runtime/bob_manager.has`, and generates `bob_catalog.has` when a `.scr` places a BOB or ANIM. Generated screen HAS rebuilds when a `.anim` clip changes. New-project `main.has` calls `HeapInit()` after `TakeSystem()`. Check `tilemap` in the New Project library list when you plan a format 2 maze, and check `bob` when you place BOBs or animations if that Makefile does not add `bob.o` itself. Existing projects keep their own Makefile; add `HeapInit()` after `TakeSystem()` if `main.has` predates format 3, and add the same `ANIM` / `bob_animation.s` rules if that Makefile only treats `BOB` lines.
-- **`rozgefac.mk`**: IDE-owned toolchain/libs fragment, plus `SCR_EXPORT`, `SCREEN_RUNTIME`, and `BOB_MANAGER`. `VASM_FLAGS` includes `-I$(BUILD_DIR)` and `-I$(BUILD_DIR)/gen` so generated `#import` fragments assemble.
-- **Project Properties**: File → Project Properties sets the main HAS file and which libraries the open project links. Saving writes `*.rozproj` and regenerates `rozgefac.mk`. Check `bob` and `heap` when screens place BOBs. Preferences do not change the project library list.
+- **`rozgefac.mk`**: IDE-owned toolchain/libs fragment, plus `SCR_EXPORT`, `SCREEN_RUNTIME`, and `BOB_MANAGER`. `VASM_FLAGS` includes `-I$(BUILD_DIR)` and `-I$(BUILD_DIR)/gen` so generated `#import` fragments assemble. It also defines the unused `graphics.s` modes: a `320x256x32` project gets `-D DISABLE_640x256=1 -D DISABLE_HAM=1 -D DISABLE_DUALPF=1`, and a `640x256x16` project gets `-D DISABLE_320x256=1 -D DISABLE_HAM=1 -D DISABLE_DUALPF=1`.
+- **Project Properties**: File → Project Properties sets the main HAS file and which libraries the open project links. The screen mode is shown read-only. Saving writes `*.rozproj` and regenerates `rozgefac.mk`. Check `bob` and `heap` when screens place BOBs. Preferences do not change the project library list. Opening an older project whose Makefile does not rebuild library objects when `rozgefac.mk` changes needs `make clean` once so `graphics.o` picks up the new flags.
 - **`rozgefac_assets.has`**: IDE-owned `#import` list. Main source must `#include "rozgefac_assets.has";`.
 - **Add Asset…**: copy into `assets/` if needed, then `#import` (already under `assets/` → link only). Kind **Screen** writes `assets/<name>.scr` from mode/background/tileset fields, writes `assets/<name>.has` if missing, and does not add a `#import`. Kind **Animation** writes `assets/<name>.anim` and does not add a `#import`. Other kinds use the kind-specific options form; atlas lists TexturePacker frame names to check for import (`sprites=` when a subset is selected).
 - **Remove Asset…**: **Unlink only** (drop `#import`) or **Unlink and delete file**.
@@ -76,6 +80,7 @@ mygame/
   Makefile
   rozgefac.mk
   rozgefac_assets.has
+  rozgefac-ide.json  # Preferences (written when the project opens)
   assets/
   main.has          # TakeSystem, HeapInit, VBlank loop, ReleaseSystem
   screen_main.has   # current screen init / action / destroy
@@ -87,7 +92,7 @@ mygame/
 rozgefac/
   core/
   ui/             # toolchain, new-project, project properties, add/remove asset dialogs
-  services/       # assets, audio, has_build, toolchain, rozgefac_mk, makefile_targets, asset_registry, bob_prefabs, screen_edit, musashi_debug, terminal_session
+  services/       # assets, audio, has_build, toolchain, rozgefac_mk, makefile_targets, asset_registry, bob_prefabs, screen_edit, musashi_debug, terminal_session, project_ide_settings, project_screen_mode
   plugins/
   themes/
   templates/

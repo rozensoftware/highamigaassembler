@@ -265,3 +265,55 @@ def test_placed_animation_plays_on_screen_canvas(qapp, tmp_path: Path):
         assert not editor.is_dirty()
     finally:
         window.close()
+
+
+def test_show_animation_checkbox_stops_screen_preview(qapp, tmp_path: Path):
+    from rozgefac.app import AppCore
+    from rozgefac.plugins.builtin_scr_editor.editor import ScrEditor
+    from rozgefac.services.bob_prefabs import list_bob_prefabs
+
+    _write_linked_hero(tmp_path)
+    anim = tmp_path / "assets" / "walk.anim"
+    anim.write_text(
+        "ANIM walk\nDELAY 1\nTYPE loop\n"
+        'FRAME PREFAB hero FROM "hero.png"\n'
+        'FRAME PREFAB hero2 FROM "hero2.png"\n',
+        encoding="utf-8",
+    )
+    scr = tmp_path / "assets" / "room.scr"
+    scr.write_text(
+        "SCREEN room\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR 4\n",
+        encoding="utf-8",
+    )
+    prefab = next(item for item in list_bob_prefabs(tmp_path) if item.kind == "anim")
+
+    core = AppCore()
+    window = core.bootstrap(qapp)
+    try:
+        core.open_project_dir(tmp_path)
+        window.open_document(str(scr))
+        editor = window._tabs.currentWidget()
+        assert isinstance(editor, ScrEditor)
+        assert editor._show_anim.isChecked()
+        placed = editor.place_prefab(prefab, 20, 30)
+        assert placed is not None
+        editor._anim_timer.stop()
+        editor.advance_anim_preview(1)
+        assert _canvas_rgb(editor, 22, 32) == (220, 40, 40)
+        assert editor.save()
+        saved = scr.read_text(encoding="utf-8")
+
+        editor._show_anim.setChecked(False)
+        assert not editor._anim_timer.isActive()
+        editor.advance_anim_preview(1)
+        assert _canvas_rgb(editor, 22, 32) == (220, 40, 40)
+        assert not editor.is_dirty()
+        assert editor.save()
+        assert scr.read_text(encoding="utf-8") == saved
+
+        editor._show_anim.setChecked(True)
+        editor.advance_anim_preview(1)
+        assert _canvas_rgb(editor, 22, 32) == (40, 180, 80)
+        assert not editor.is_dirty()
+    finally:
+        window.close()

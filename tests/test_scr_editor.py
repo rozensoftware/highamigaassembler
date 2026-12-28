@@ -205,6 +205,11 @@ def test_add_asset_screen_kind_creates_configured_scr(qapp, tmp_path: Path):
     from rozgefac.ui.add_asset_dialog import AddAssetDialog
     from rozgefac.ui.new_screen_dialog import ScreenConfigForm
 
+    (tmp_path / f"{tmp_path.name}.rozproj").write_text(
+        '{"name":"%s","root":".","settings":{"screen_mode":"640x256x16"},'
+        '"open_files":[],"format":1}\n' % tmp_path.name,
+        encoding="utf-8",
+    )
     dlg = AddAssetDialog(None, project_root=tmp_path)
     try:
         idx = dlg._kind.findData("screen")
@@ -215,8 +220,9 @@ def test_add_asset_screen_kind_creates_configured_scr(qapp, tmp_path: Path):
         assert not dlg._screen_box.isHidden()
         form = dlg._screen_form
         assert isinstance(form, ScreenConfigForm)
+        assert form._mode.isEnabled() is False
+        assert form._mode.currentData() == "640x256x16"
         form.set_name("title_screen")
-        form._mode.setCurrentIndex(1)
         form._color.setCurrentIndex(3)
         dlg._accept_screen()
         dest = tmp_path / "assets" / "title_screen.scr"
@@ -296,6 +302,7 @@ def test_stock_makefile_exports_asset_screens():
     assert "bob_animation.o" in makefile
     assert "(BOB|ANIM)" in makefile
     assert "ANIM_DOCS" in makefile
+    assert "$(BUILD_DIR)/%.o: $(LIB_DIR)/%.s rozgefac.mk" in makefile
     screen_main = (ROOT / "rozgefac" / "templates" / "screen_main.has.template").read_text(
         encoding="utf-8"
     )
@@ -409,6 +416,78 @@ def test_bob_properties_rename_is_unique(qapp, tmp_path: Path):
         doc = load_scr(scr)
         names = [bob.name for bob in doc.bob_instances]
         assert names == ["hero", "player_2"]
+    finally:
+        window.close()
+
+
+def test_bob_spot_presets_and_visual_origin(qapp, tmp_path: Path):
+    from PIL import Image
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    from rozgefac.app import AppCore
+    from rozgefac.plugins.builtin_scr_editor.editor import ScrEditor
+    from rozgefac.services.bob_prefabs import BobPrefab
+    from rozgefac.ui.bob_properties_dialog import BobPropertiesDialog
+
+    Image.new("RGBA", (16, 16), (200, 40, 40, 255)).save(tmp_path / "player.png")
+    scr = tmp_path / "room.scr"
+    scr.write_text(
+        "SCREEN room\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR 4\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "rozgefac_assets.has").write_text(
+        '#import bob "player.png" as player planes=5;\n',
+        encoding="utf-8",
+    )
+
+    core = AppCore()
+    window = core.bootstrap(qapp)
+    try:
+        core.open_project_dir(tmp_path)
+        window.open_document(str(scr))
+        editor = window._tabs.currentWidget()
+        assert isinstance(editor, ScrEditor)
+        prefab = BobPrefab(
+            kind="bob",
+            label="player",
+            source_path="player.png",
+            planes=5,
+            palette_label="player_palette",
+        )
+        placed = editor.place_prefab(prefab, 40, 40)
+        assert placed is not None
+        dialog = BobPropertiesDialog(placed, editor)
+        dialog._spot.set_preset("center")
+        assert dialog.values()["spot_kind"] == "center"
+        dialog._spot.set_preset("br")
+        assert dialog.values()["spot_kind"] == "br"
+        dialog.show()
+        scale = dialog._spot._scale
+        click = QPoint(1 + 3 * scale + scale // 2, 1 + 5 * scale + scale // 2)
+        QTest.mouseClick(
+            dialog._spot,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+            click,
+        )
+        values = dialog.values()
+        assert values["spot_kind"] == "custom"
+        assert values["spot_x"] == 3
+        assert values["spot_y"] == 5
+
+        placed.spot_kind = "center"
+        placed.x, placed.y = 40, 40
+        editor._rebuild_preview()
+        assert editor._bob_visual(placed) == (32, 32)
+        assert editor._hit_bob(33, 33) is placed
+        assert editor._hit_bob(40, 40) is placed
+        assert editor._hit_bob(31, 40) is None
+        assert editor.save()
+        doc = load_scr(scr)
+        assert doc.bob_instances[0].spot_kind == "center"
+        assert doc.bob_instances[0].x == 40
+        assert doc.bob_instances[0].y == 40
     finally:
         window.close()
 
@@ -553,6 +632,7 @@ def test_color_background_selects_register_index(qapp, tmp_path: Path):
         editor = window._tabs.currentWidget()
         assert isinstance(editor, ScrEditor)
         assert isinstance(editor._color, QComboBox)
+        assert editor._mode.isEnabled() is False
         assert editor._color.count() == 32
         assert editor._color.itemText(4) == "COLOR 4"
         assert editor._selected_color_index() == 4
@@ -563,9 +643,17 @@ def test_color_background_selects_register_index(qapp, tmp_path: Path):
         assert "$" not in text.split("BACKGROUND", 1)[1]
         doc = load_scr(scr)
         assert doc.color == 8
-        editor._mode.setCurrentIndex(1)
-        assert editor._color.count() == 16
-        assert editor._selected_color_index() == 8
+        hires = tmp_path / "hires.scr"
+        hires.write_text(
+            "SCREEN hires\nFORMAT 1\nMODE 640x256x16\nBACKGROUND COLOR 8\n",
+            encoding="utf-8",
+        )
+        window.open_document(str(hires))
+        hires_editor = window._tabs.currentWidget()
+        assert isinstance(hires_editor, ScrEditor)
+        assert hires_editor._mode.isEnabled() is False
+        assert hires_editor._color.count() == 16
+        assert hires_editor._selected_color_index() == 8
     finally:
         window.close()
 
@@ -876,7 +964,6 @@ def test_screen_selection_is_tile_or_bob_or_nothing(qapp, tmp_path: Path):
         assert editor.selection_text() == "Selected: nothing"
 
         editor._on_canvas_pressed(84, 84)
-        editor._bob_moved = True
         editor._on_canvas_released(84, 84)
         assert editor.selection_text() == "Selected: BOB hero"
         editor._palette.setCurrentRow(0)
@@ -890,5 +977,113 @@ def test_screen_selection_is_tile_or_bob_or_nothing(qapp, tmp_path: Path):
         editor._on_canvas_pressed(120, 40)
         assert editor.selection_text() == "Selected: BOB hero_2"
         assert editor._map[2][7] == before[2][7]
+    finally:
+        window.close()
+
+
+def test_bob_properties_open_on_right_click_only(qapp, tmp_path: Path):
+    from PIL import Image
+    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+    from PySide6.QtGui import QContextMenuEvent, QMouseEvent
+
+    from rozgefac.app import AppCore
+    from rozgefac.plugins.builtin_scr_editor.editor import ScrEditor
+    from rozgefac.services.bob_prefabs import BobPrefab
+
+    scr = tmp_path / "room.scr"
+    scr.write_text(
+        "SCREEN room\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR 4\n",
+        encoding="utf-8",
+    )
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    Image.new("RGBA", (16, 16), (200, 40, 40, 255)).save(assets / "hero.png")
+    (tmp_path / "rozgefac_assets.has").write_text(
+        '#import bob "assets/hero.png" as hero planes=5;\n',
+        encoding="utf-8",
+    )
+
+    core = AppCore()
+    window = core.bootstrap(qapp)
+    try:
+        core.open_project_dir(tmp_path)
+        window.open_document(str(scr))
+        editor = window._tabs.currentWidget()
+        assert isinstance(editor, ScrEditor)
+        prefab = BobPrefab(
+            kind="bob",
+            label="hero",
+            source_path="assets/hero.png",
+            planes=5,
+            palette_label="hero_palette",
+        )
+        placed = editor.place_prefab(prefab, 80, 80)
+        assert placed is not None
+
+        opened: list[str] = []
+        menus: list[tuple[str, object]] = []
+
+        def fake_properties(name=None):
+            opened.append(name or "")
+
+        def fake_actions(name, global_pos=None):
+            menus.append((name, global_pos))
+            fake_properties(name)
+
+        editor.open_bob_properties = fake_properties
+        editor.show_placed_object_actions = fake_actions
+
+        editor._on_canvas_pressed(84, 84)
+        editor._on_canvas_released(84, 84)
+        assert opened == []
+        assert menus == []
+        assert editor.selection_text() == "Selected: BOB hero"
+
+        editor._on_canvas_context(84, 84, QPoint(10, 20))
+        assert opened == ["hero"]
+        assert menus == [("hero", QPoint(10, 20))]
+        assert editor.selection_text() == "Selected: BOB hero"
+
+        editor.clear_selection()
+        editor._on_canvas_context(24, 24, QPoint(1, 1))
+        assert opened == ["hero"]
+        assert editor.selection_text() == "Selected: nothing"
+
+        widget_pos = QPoint(84 * editor._canvas._scale, 84 * editor._canvas._scale)
+        local = QPointF(widget_pos)
+        global_pos = QPointF(editor._canvas.mapToGlobal(widget_pos))
+        qapp.sendEvent(
+            editor._canvas,
+            QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                local,
+                global_pos,
+                Qt.MouseButton.RightButton,
+                Qt.MouseButton.RightButton,
+                Qt.KeyboardModifier.NoModifier,
+            ),
+        )
+        qapp.sendEvent(
+            editor._canvas,
+            QMouseEvent(
+                QEvent.Type.MouseButtonRelease,
+                local,
+                global_pos,
+                Qt.MouseButton.RightButton,
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+            ),
+        )
+        assert opened == ["hero"]
+        assert editor.selection_text() == "Selected: nothing"
+
+        event = QContextMenuEvent(
+            QContextMenuEvent.Reason.Mouse,
+            widget_pos,
+            editor._canvas.mapToGlobal(widget_pos),
+        )
+        qapp.sendEvent(editor._canvas, event)
+        assert opened == ["hero", "hero"]
+        assert editor.selection_text() == "Selected: BOB hero"
     finally:
         window.close()

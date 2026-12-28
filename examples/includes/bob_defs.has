@@ -23,6 +23,7 @@ extern func PasteBackgroundClipped(handle: int, x: int, y: int) -> void;
 extern func GetBobPalette(handle: int) -> int;
 extern func SetBobPalette(handle: int, palette_ptr: int) -> void;
 extern func GetBobWidth(handle: int) -> int;
+extern func GetBobVisibleWidth(handle: int) -> int;
 extern func GetBobHeight(handle: int) -> int;
 
 // --- Mirror ---

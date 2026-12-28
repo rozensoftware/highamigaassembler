@@ -219,9 +219,9 @@ MirrorBobHorizontally:
     cmpa.l #0,a3
     beq .mbh_fail
 
-    move.w 18(a0),d6               ; width (visible span)
+    move.w 18(a0),d6               ; blit width (chunk-aligned, optional add_word)
     move.w 20(a0),d7               ; height
-    move.w (a1),d3                 ; stored width from data header (includes blitter chunk)
+    move.w d6,d3                   ; storage chunks follow the blit width
     addi.w #15,d3
     lsr.w #4,d3                    ; d3 = total storage chunks per row
     tst.w d3
@@ -326,13 +326,14 @@ MirrorBobHorizontally:
     ; clear the trailing dest word(s) so layout stays content|pad.
     move.l 8(a6),a0
     move.l (a0),a1                 ; a1 = source data_ptr
-    move.w (a1),d5                 ; d5 = stored_width from source header
+    move.w (a1),d5                 ; d5 = visible width from source header
     move.w d5,(a4)
     move.w d7,2(a4)
     move.w d5,(a2)
     move.w d7,2(a2)
 
-    move.w d5,d3
+    move.l 8(a6),a0
+    move.w 18(a0),d3               ; blit width, including add_word pad
     addi.w #15,d3
     lsr.w #4,d3                    ; d3 = total storage chunks
     move.w d3,d2
@@ -548,9 +549,9 @@ MirrorBobVertically:
     cmpa.l #0,a3
     beq .mbv_fail
 
-    move.w 18(a0),d6               ; width (visible span)
+    move.w 18(a0),d6               ; blit width (chunk-aligned, optional add_word)
     move.w 20(a0),d7               ; height
-    move.w (a1),d3                 ; stored width from data header (includes blitter chunk)
+    move.w d6,d3
     addi.w #15,d3
     lsr.w #4,d3                    ; d3 = storage chunks
     tst.w d3
@@ -646,7 +647,7 @@ MirrorBobVertically:
     ; Ensure headers are present in mirrored source blocks
     move.l 8(a6),a0
     move.l (a0),a1
-    move.w (a1),d5                 ; stored width from source header
+    move.w (a1),d5                 ; visible width from source header
     move.w d5,(a4)
     move.w d7,2(a4)
     move.w d5,(a2)
@@ -656,7 +657,8 @@ MirrorBobVertically:
     ; Data/mask are row-interleaved: for each image row, plane0 comes first,
     ; then plane1, and so on. Vertical mirroring must reverse image rows while
     ; preserving plane order inside each row group.
-    move.w d5,d3
+    move.l 8(a6),a0
+    move.w 18(a0),d3               ; blit width, including add_word pad
     addi.w #15,d3
     lsr.w #4,d3                    ; d3 = storage chunks per plane-row
     move.w d3,d2
@@ -2291,8 +2293,9 @@ SetBobPalette:
 ; Function: GetBobWidth
 ; Input: 8(a6)=handle
 ; Output: d0=width or 0
-; Description: Returns the BOB width in pixels.
-; Notes: Returns zero for invalid or null handles.
+; Description: Returns the BOB blit width in pixels.
+; Notes: Returns zero for invalid or null handles. Blit width can include
+;        chunk padding and the optional add_word scroll word.
 ; -----------------------------------------------------------------------------
     XDEF GetBobWidth
 GetBobWidth:
@@ -2314,6 +2317,51 @@ GetBobWidth:
 .get_bob_width_error:
     moveq #0,d0
     movem.l (sp)+,a0
+    unlk a6
+    rts
+
+; GetBobVisibleWidth: Return the visible BOB frame width in pixels
+; Args: handle
+; Returns: d0 = visible width, or 0 if error
+; -----------------------------------------------------------------------------
+; Function: GetBobVisibleWidth
+; Input: 8(a6)=handle
+; Output: d0=visible width or 0
+; Description: Returns the source frame width used by Spot origins.
+;              GetBobWidth stays the blit width, which can include chunk
+;              padding and the optional add_word scroll word.
+; Notes: Falls back to the blit width when the data header is missing.
+; -----------------------------------------------------------------------------
+    XDEF GetBobVisibleWidth
+GetBobVisibleWidth:
+    link a6,#0
+    movem.l d1/a0-a1,-(sp)
+
+    move.l 8(a6),a0
+    cmpa.l #0,a0
+    beq .get_bob_visible_width_error
+
+    moveq #0,d0
+    move.w 18(a0),d0               ; blit width fallback
+    move.l (a0),a1                 ; data_ptr
+    cmpa.l #0,a1
+    beq .get_bob_visible_width_done
+    moveq #0,d1
+    move.w (a1),d1                 ; visible width stored in the data header
+    tst.w d1
+    ble .get_bob_visible_width_done
+    cmp.w d0,d1
+    bhi .get_bob_visible_width_done
+    move.w d1,d0
+
+.get_bob_visible_width_done:
+    movem.l (sp)+,d1/a0-a1
+    unlk a6
+    rts
+
+.get_bob_visible_width_error:
+    moveq #0,d0
+    movem.l (sp)+,d1/a0-a1
     unlk a6
     rts
 

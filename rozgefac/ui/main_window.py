@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Dict, Optional
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
     QDockWidget,
     QFileDialog,
@@ -53,9 +53,12 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self._tabs)
 
         self._docks: Dict[str, QDockWidget] = {}
+        self._dock_defaults: Dict[str, bool] = {}
         self._editors_by_suffix: Dict[str, EditorContribution] = {}
         self._open_paths: Dict[str, int] = {}
         self._untitled = 0
+        # Stay suppressed until bootstrap restores the saved View layout.
+        self._applying_view = True
 
         self._status = QLabel("Ready")
         self.statusBar().addWidget(self._status, 1)
@@ -117,6 +120,7 @@ class MainWindow(QMainWindow):
         save_act.setShortcut(QKeySequence.StandardKey.Save)
         save_act.triggered.connect(self._save_current)
         file_menu.addAction(save_act)
+        file_menu.aboutToShow.connect(self.rebuild_recent_projects_menu)
 
         save_as = QAction("Save As…", self)
         save_as.setShortcut(QKeySequence.StandardKey.SaveAs)
@@ -243,11 +247,44 @@ class MainWindow(QMainWindow):
         area = AREA_MAP.get(contrib.default_area, Qt.DockWidgetArea.LeftDockWidgetArea)
         self.addDockWidget(area, dock)
         self._docks[contrib.id] = dock
+        self._dock_defaults[contrib.id] = bool(contrib.visible_by_default)
         view_menu = self._menus.get("View")
         if view_menu is not None:
             view_menu.addAction(dock.toggleViewAction())
         if not contrib.visible_by_default:
             dock.hide()
+        dock.visibilityChanged.connect(self._on_dock_visibility_changed)
+
+    def dock_visibility(self) -> Dict[str, bool]:
+        """Return View window enabled/disabled flags keyed by dock id."""
+        # isHidden() stays accurate before the main window is shown.
+        return {dock_id: not dock.isHidden() for dock_id, dock in self._docks.items()}
+
+    def reset_dock_visibility(self) -> None:
+        """Restore plugin default View window flags."""
+        self.apply_dock_visibility(self._dock_defaults)
+
+    def apply_dock_visibility(self, windows: Dict[str, bool]) -> None:
+        """Show or hide docks from a saved View map; unknown ids are ignored."""
+        self._applying_view = True
+        try:
+            for dock_id, visible in windows.items():
+                dock = self._docks.get(str(dock_id))
+                if dock is None:
+                    continue
+                dock.setVisible(bool(visible))
+        finally:
+            self._applying_view = False
+
+    def _on_dock_visibility_changed(self, _visible: bool = False) -> None:
+        if self._applying_view:
+            return
+        self._core.save_view_windows()
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
+        self._core.save_project_editor_state()
+        self._core.save_view_windows()
+        super().closeEvent(event)
 
     def arrange_bottom_row(self) -> None:
         """Place Build Log and Terminal side by side on the bottom dock row."""
@@ -479,7 +516,13 @@ class MainWindow(QMainWindow):
             merged.make = cfg.make
             self._core.project.set_toolchain(merged)
             if self._core.project.root:
-                write_rozgefac_mk(self._core.project.root, merged)
+                state = self._core.project.screen_mode_state()
+                write_rozgefac_mk(
+                    self._core.project.root,
+                    merged,
+                    screen_mode=state.mode,
+                    screen_mode_mixed=state.mixed,
+                )
         self._core.services.get("build").set_toolchain(
             self._core.project.toolchain() if self._core.project.is_open else cfg
         )
@@ -505,7 +548,13 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "rozgefac.mk", "Open a project first.")
             return
         cfg = self._core.project.toolchain()
-        path = write_rozgefac_mk(self._core.project.root, cfg)
+        state = self._core.project.screen_mode_state()
+        path = write_rozgefac_mk(
+            self._core.project.root,
+            cfg,
+            screen_mode=state.mode,
+            screen_mode_mixed=state.mixed,
+        )
         self.set_status(f"Wrote {path}")
         QMessageBox.information(self, "rozgefac.mk", f"Regenerated:\n{path}")
 

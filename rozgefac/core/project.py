@@ -6,6 +6,10 @@ import json
 from pathlib import Path
 from typing import Any, Optional
 
+from rozgefac.services.project_screen_mode import (
+    DEFAULT_SCREEN_MODE,
+    resolve_project_screen_mode,
+)
 from rozgefac.services.toolchain import (
     ToolchainConfig,
     load_app_toolchain,
@@ -29,6 +33,29 @@ class ProjectModel:
 
     def toolchain(self) -> ToolchainConfig:
         return merge_toolchain(load_app_toolchain(), self.settings)
+
+    def screen_mode_state(self):
+        return resolve_project_screen_mode(self.root, self.settings)
+
+    def screen_mode(self) -> str:
+        state = self.screen_mode_state()
+        if state.locked and state.mode:
+            return state.mode
+        return DEFAULT_SCREEN_MODE
+
+    def screen_mode_mixed(self) -> bool:
+        return self.screen_mode_state().mixed
+
+    def set_screen_mode(self, mode: str, *, save_project: bool = True) -> None:
+        from rozgefac.services.project_screen_mode import normalize_screen_mode
+
+        locked = normalize_screen_mode(mode)
+        if locked is None:
+            raise ValueError(f"Unsupported screen mode: {mode}")
+        self.settings["screen_mode"] = locked
+        self.settings.pop("screen_mode_mixed", None)
+        if save_project and self.path is not None:
+            self.save()
 
     def set_toolchain(self, cfg: ToolchainConfig, *, save_project: bool = True) -> None:
         tc = cfg.to_dict()

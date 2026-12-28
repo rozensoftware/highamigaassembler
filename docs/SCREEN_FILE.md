@@ -22,25 +22,28 @@ writes `build/screens/screen_dispatch.has` and `build/screens/screen_ids.has`.
 `--catalog` writes `build/screens/bob_catalog.has` from linked bob and atlas
 prefabs.
 
-RozGEfAC opens `.scr` files in the Screen editor: pick the mode and background,
-load a 16 or 32 pixel tileset, paint the maze, and place BOBs and animations
-from the **BOBs** dock. Placed animations play on the canvas at 50 Hz.
+RozGEfAC opens `.scr` files in the Screen editor. The project screen mode is
+locked. The editor sets the background, loads a 16 or 32 pixel tileset, paints
+the maze, and places BOBs and animations from the **BOBs** dock. Placed animations play on the canvas at 50 Hz while
+**Show Animation** is checked. Uncheck it to stop the clips and keep the
+current frame still while editing.
 The editor selects one tile, one placed BOB or animation, or nothing, and
 shows that choice as **Selected:**…. A canvas click paints a tile only while a
-tile or erase is selected. Clicking a placed object selects it and clears the
-tile. Escape clears the selection.
+tile or erase is selected. Left-clicking a placed object selects it and clears
+the tile. Escape clears the selection.
 Double-click a `.scr` in the Project tree to open it.
 Double-click the companion `.has` to open the HAS editor. **Add Asset…** with
-Kind **Screen** configures a new `assets/<name>.scr`: mode, background color
-register or PNG/IFF, and an optional lores tileset. A tileset writes a format 2 maze with
+Kind **Screen** configures a new `assets/<name>.scr`: the project screen mode,
+background color register or PNG/IFF, and an optional lores tileset. A tileset writes a format 2 maze with
 every cell empty. Creating a screen also writes `assets/<name>.has` when that
 companion does not already exist. Kind **Animation** writes
 `assets/<name>.anim`. The **BOBs** dock lists linked `#import bob` assets,
 imported atlas frames, and saved `.anim` clips. Atlas **Properties** check
 frames to add or remove those BOBs from the `#import` and the paste list. Drag a prefab onto the screen, or click
-the prefab and then click the canvas. Click a placed BOB or animation to edit
-Name, Visible, Priority, and Opaque. That properties dialog is three times as
-wide as its content hint.
+the prefab and then click the canvas. Left-click a placed object to select and
+move it. Right-click a placed BOB or animation to edit Name, Visible, Priority,
+Opaque, and Spot. That properties dialog is three times as wide as its content hint.
+The Spot preview offers the four corners, center, or a pixel chosen with the mouse.
 
 ## Animation clips (`.anim`)
 
@@ -152,9 +155,9 @@ FORMAT 3
 MODE 320x256x32
 BACKGROUND COLOR 0
 DOUBLEBUFFER yes
-BOB player PREFAB player FROM "assets/player.png" X 40 Y 80 VISIBLE yes PRIORITY 10 OPAQUE no
+BOB player PREFAB player FROM "assets/player.png" X 40 Y 80 SPOT center VISIBLE yes PRIORITY 10 OPAQUE no
 BOB walk0 PREFAB walk_frame_0 FROM "assets/walk.xml" FRAME walk_0 X 120 Y 90 VISIBLE yes PRIORITY 5 OPAQUE no
-ANIM walker PREFAB walk FROM "walk.anim" X 40 Y 80 VISIBLE yes PRIORITY 10 OPAQUE no
+ANIM walker PREFAB walk FROM "walk.anim" X 40 Y 80 SPOT tl VISIBLE yes PRIORITY 10 OPAQUE no
 ```
 
 Format 3 keeps the format 1 background rules. Tileset keys are optional; when
@@ -171,18 +174,28 @@ come before `MAP`.
   (`<atlas>_<frame>`).
 - `FROM` is a PNG/IFF path for a bob, or a TexturePacker XML path when `FRAME`
   is present. Paths are relative to the `.scr` file.
-- `X` and `Y` are the top-left playfield origin. The origin must lie on the
-  screen.
-- `VISIBLE no` still creates the BOB at init and skips `PasteBob`.
+- `X` and `Y` are the Spot playfield origin. The origin must lie on the
+  screen. The graphic is drawn so that Spot pixel lands on `X`,`Y`.
+- Optional `SPOT` is `tl`, `tr`, `bl`, `br`, `center`, or two pixels `x y`
+  inside the current frame. Named presets follow the current visible BOB or
+  animation frame size, the same size the Screen editor draws. Blit padding
+  and `add_word` do not move the origin. Omitted `SPOT` defaults to `tl`, so
+  older screens keep the top-left origin.
+- `VISIBLE no` still creates the BOB at init and skips the paste.
 - Higher `PRIORITY` draws on top. Init pastes lowest priority first.
-- `OPAQUE yes` uses `PasteBob(..., 0)`. `OPAQUE no` cookie-cuts with the mask.
-- Omitted `VISIBLE`, `PRIORITY`, and `OPAQUE` default to `yes`, `0`, and `no`.
+- `OPAQUE yes` uses paste mode `0`. `OPAQUE no` cookie-cuts with the mask.
+- Show resolves the Spot with `BobSpotX` / `BobSpotY` and draws with
+  `PasteBobSpot(handle, x, y, mode, spot_x, spot_y)`. `PasteBob` itself still
+  takes a top-left corner.
+- Omitted `VISIBLE`, `PRIORITY`, `OPAQUE`, and `SPOT` default to `yes`, `0`,
+  `no`, and `tl`.
 - Each `ANIM` line places one clip copy. The instance name is a HAS identifier
   and must be unique among `BOB` and `ANIM` names on that screen. `PREFAB`
   must match the clip name inside the `.anim` file. `FROM` is a `.anim` path
   relative to the `.scr`. While the Screen editor is visible, each placed clip
-  plays on the canvas at 50 Hz, using that clip's delay and Loop / One shot.
-  A one-shot clip holds its last frame.
+  plays on the canvas at 50 Hz, using that clip's delay and Loop / One shot,
+  while **Show Animation** is checked. Unchecking **Show Animation** stops
+  playback and holds the current frame. A one-shot clip holds its last frame.
 - Format 1 and format 2 reject `ANIM`.
 
 Saving a format 1 or 2 screen after placing a BOB or animation, or after
@@ -196,7 +209,8 @@ as `scr_mine_room_bob_player` and `scr_mine_room_anim_walker`.
 creates every static instance with `CreateBob`, creates each animation with
 `CreateBobAnimation`,
 `AddBobAnimationFrame`, and `PlayBobAnimation`, registers placed names with
-`BobRegister` or `BobRegisterAnim`, and pastes the visible ones.
+`BobRegister` or `BobRegisterAnim`, sets each Spot with `BobSetSpot`, and
+pastes the visible ones with `PasteBobSpot`.
 `scr_<name>_release` calls `BobMgrReset()` so spawned BOBs and placed
 animations leave with the screen, then zeros the published handles. The
 dispatcher calls companion `destroy` first, then `release`. Companion `init`
@@ -245,7 +259,9 @@ proc scr_mine_room_action() -> int
 }
 ```
 
-`BobMove` stores x/y only. On a screen with only static BOBs, stock
+`BobMove` stores the Spot x/y only. `BobSetSpot(id, kind, custom_x, custom_y)`
+sets the origin (`0` tl, `1` tr, `2` bl, `3` br, `4` center, `5` custom).
+On a screen with only static BOBs, stock
 `main.has` still does not swap; moving BOBs stay an `action` job. Placed BOBs
 keep the init stamp so a screen with no movement code still shows them.
 `BobInstantiate("enemy", x, y)` spawns from a prefab name and assigns a unique
@@ -386,10 +402,23 @@ The preview Makefile links `takeover`, `graphics`, `sprite`, `helpers`,
 
 A new RozGEfAC project writes `screen_main.has` and a `main.has` that calls
 `TakeSystem`, `ScreenStart`, the VBlank loop, `ScreenStop`, and `ReleaseSystem`.
+The New Project wizard asks for one screen mode, `320x256x32` or `640x256x16`,
+and stores it in `*.rozproj`. That mode is locked: the Screen editor and
+**Add Asset…** Kind **Screen** keep it, and a different playfield needs a new
+project. `rozgefac.mk` passes the matching `graphics.s` flags so unused chip
+buffers are not reserved. A lores project defines `DISABLE_640x256`,
+`DISABLE_HAM`, and `DISABLE_DUALPF`. A hires project defines `DISABLE_320x256`,
+`DISABLE_HAM`, and `DISABLE_DUALPF`. Both modes still keep the two buffers of
+the active playfield. Opening an older project infers the mode from its `.scr`
+files. A project that already mixes both playfields keeps both buffers and
+still drops HAM6 and dual playfield.
 The stock Makefile exports every `*.scr` and `assets/*.scr`, writes a missing
 companion `<name>.has`, generates `screen_dispatch.has`, compiles the generated
 HAS, companions, `screen_main.has`, the dispatcher, and `screen_runtime.has`
-from the HAS root, and links those objects with `main`. `rozgefac.mk` supplies
+from the HAS root, and links those objects with `main`. Library objects depend
+on `rozgefac.mk`, so a regenerated flag set rebuilds `graphics.o`. An older
+project Makefile needs `make clean` after that first regenerate, unless its
+library rule already depends on `rozgefac.mk`. `rozgefac.mk` supplies
 `SCR_EXPORT`, `SCREEN_RUNTIME`, and `BOB_MANAGER`. The stock Makefile also links
 `tilemap` whenever the project has a `.scr`, because `screen_runtime.has` stamps
 maze cells with `BlitTile`. The stock Makefile also links `bob` and

@@ -112,10 +112,11 @@ def export_bob_asm(png_path: str, out_label: str, planes: int = 5, use_dither: b
     lines.append("")
 
     # -- Data block (row-interleaved across planes) --
-    stored_width = w + (16 if add_word else 0)
+    # Header stores the visible frame width. add_word only widens the planar
+    # row (conv_w) so a shifted blit can read one extra word.
+    stored_width = w
 
     lines.append(f"{data_label}:")
-    # Store frame width (include extra 16px when add_word is requested); planar data is padded to conv_w
     lines.append(f"\tDC.W\t{stored_width}")
     lines.append(f"\tDC.W\t{conv_h}")
     
@@ -454,10 +455,10 @@ def export_bob_asm_from_quantized(
             lines.append(f"\tDC.W\t${amiga_color:03X}\t; color {i}")
         lines.append("")
 
-    stored_width = w + (16 if add_word else 0)
+    # Header stores the visible frame width. add_word only widens conv_w.
+    stored_width = w
 
     lines.extend(f"{label}_data:" for label in all_labels)
-    # Store frame width (include extra 16px when add_word is requested); planar rows remain padded to conv_w
     lines.append(f"\tDC.W\t{stored_width}")
     lines.append(f"\tDC.W\t{conv_h}")
 
@@ -536,7 +537,7 @@ def export_bob_binary(png_path: str, out_path: str, planes: int = 5,
         conv_w += 16
     padded_w = conv_w
     chunks = padded_w // 16
-    stored_width = w + (16 if add_word else 0)
+    stored_width = w
 
     flags = 1 if add_word else 0
 
@@ -654,7 +655,7 @@ def import_png_to_include(png_path: str, label_prefix: str = 'bob', planes: int 
     if add_word:
         conv_w += 16
 
-    stored_width = quant['width'] + (16 if add_word else 0)
+    stored_width = quant['width']
 
     if regenerate or force:
         asm = export_bob_asm_from_quantized(p.name, label, quant['indices_by_row'], quant['final_palette'], quant['has_transparent'], planes=planes, add_word=add_word)

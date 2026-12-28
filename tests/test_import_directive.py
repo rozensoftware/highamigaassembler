@@ -133,10 +133,11 @@ class TestImportBobAddWord:
         )
         _, _, gen_dir, _ = _compile(src, tmp_path, tmp_path)
         text = (gen_dir / "shift_bob.s").read_text(encoding="utf-8")
-        # Header stores original width + 16 when add_word; planar rows pad to 32px.
+        # add_word widens the blit row; the data header keeps the visible width.
         assert "converted width=32px" in text or "converted width=32" in text
-        # Data header first DC.W after label_data should be 32 (16+16).
         assert "shift_bob_data:" in text
+        header = text.split("shift_bob_data:", 1)[1]
+        assert "DC.W\t16" in header.split("shift_bob_mask:", 1)[0]
 
 
 class TestImportCacheAndErrors:

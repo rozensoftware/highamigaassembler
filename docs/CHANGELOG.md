@@ -4,8 +4,28 @@ All notable changes to the HAS (High Assembler) project will be documented in th
 
 ## [Unreleased]
 
+### Fixed
+
+- **Centered BOB Spot**: `BobSpotX` uses the visible frame width, not the
+  padded blit width. Animation frames of different sizes, including `add_word`
+  imports, stay on the same Spot instead of shifting sideways.
+- **RozGEfAC File recent projects**: opening a project inserts that directory
+  into the File menu list. Pytest temp folders left by IDE tests are dropped,
+  so the menu only shows real last-opened project paths.
+
 ### Changed
 
+- **RozGEfAC project screen mode**: New Project locks one playfield,
+  `320x256x32` or `640x256x16`. `rozgefac.mk` then defines the unused
+  `graphics.s` buffers, including HAM6 and dual playfield. The Screen editor
+  and Add Screen keep that mode; a different playfield needs a new project.
+  Opening an older project infers the mode from its `.scr` files. A project
+  that already mixes both playfields keeps both buffers. An older Makefile
+  needs `make clean` once after the regenerated flags so `graphics.o` rebuilds.
+- **BOB Spot origin**: a placed Screen editor BOB or animation has a Spot
+  (`tl`, corners, `center`, or a mouse pixel). `X`,`Y` are that origin.
+  Generated show and `BobPasteVisible` draw with `PasteBobSpot`, which
+  offsets the existing `PasteBob` blit. Omitted `SPOT` stays top-left.
 - **Screen editor selection**: only one tile, placed BOB or animation, or
   nothing is selected. The editor shows **Selected:**…, and a canvas click
   paints a tile only while a tile or erase is selected.
@@ -19,6 +39,10 @@ All notable changes to the HAS (High Assembler) project will be documented in th
   placed clip can advance at the game tick rate.
 - **BOB properties dialog**: clicking a placed BOB or animation opens a dialog
   three times as wide as its content hint.
+- **Screen editor BOB properties**: left-click selects or moves a placed BOB or
+  animation. Right-click opens the properties dialog.
+- **Screen editor Show Animation**: the Screen panel can stop placed-clip
+  playback so the canvas stays still while editing.
 - **`.scr` color backgrounds use a register index**: `BACKGROUND COLOR` is a
   palette register (`0..31` lores, `0..15` hires), not an RGB4 value. The
   Screen editor and **Add Asset…** Kind **Screen** pick `COLOR n`.
@@ -53,6 +77,14 @@ All notable changes to the HAS (High Assembler) project will be documented in th
   convenience palette alias of a sibling frame named `tile`.
 
 ### Added
+
+- **RozGEfAC project editor settings**: opening a project writes
+  `rozgefac-ide.json` in the project folder with Preferences (Build Log wrap,
+  Musashi, Emulator). Reopening the project restores those values. The
+  machine-wide IDE conf stays the fallback when no project is open.
+- **RozGEfAC View windows**: enabled/disabled docks are stored once in the
+  IDE conf (`QSettings`) and restored on startup. Switching projects keeps
+  the same window layout.
 
 - **RozGEfAC animation editor**: **Add Asset…** Kind **Animation** writes
   `assets/<name>.anim`. The Animation editor builds a clip from linked
