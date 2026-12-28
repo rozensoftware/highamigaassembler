@@ -1,0 +1,228 @@
+// Named empty-rectangle manager for FORMAT 3 EMPTY places of interest.
+// Names are NUL-terminated strings. Ids are small integers; 0 and -1 mean none.
+// EmptyHit returns the first active rectangle, in registration order, whose
+// half-open box overlaps the probe: x < hx+hw, x+w > hx, y < hy+hh, y+h > hy.
+// A probe with width or height below 1 misses. Inactive rectangles stay
+// registered and are skipped by EmptyHit.
+// Cap live slots at 32 for A600. This module does not draw, allocate heap,
+// or call TakeSystem.
+// After TakeSystem(), a5 stays CUSTOM ($DFF000).
+
+#pragma lockreg(a5);
+
+const EMPTY_MGR_MAX = 32;
+
+extern func StrCmp(a: ptr, b: ptr) -> int;
+
+public EmptyMgrReset;
+public EmptyRegister;
+public EmptyFind;
+public EmptyName;
+public EmptySetActive;
+public EmptyGetActive;
+public EmptyHit;
+
+data empty_mgr_data:
+    em_next_id.l = 1
+
+bss empty_mgr_bss:
+    em_used.b[32]
+    em_active.b[32]
+    em_id.l[32]
+    em_name.l[32]
+    em_x.l[32]
+    em_y.l[32]
+    em_w.l[32]
+    em_h.l[32]
+
+code empty_manager:
+
+    proc EmptySlotOf(id: int) -> int
+    {
+        var i: int;
+
+        if (id <= 0) {
+            return -1;
+        }
+        for i = 0 to 31 {
+            if (em_used[i] != 0) {
+                if (em_id[i] == id) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    proc EmptyFreeSlot() -> int
+    {
+        var i: int;
+
+        for i = 0 to 31 {
+            if (em_used[i] == 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    proc EmptyAllocId() -> int
+    {
+        var id: int;
+
+        id = em_next_id;
+        if (id <= 0) {
+            id = 1;
+        }
+        em_next_id = id + 1;
+        if (em_next_id <= 0) {
+            em_next_id = 1;
+        }
+        return id;
+    }
+
+    proc EmptyMgrReset() -> int
+    {
+        var i: int;
+
+        for i = 0 to 31 {
+            em_used[i] = 0;
+            em_active[i] = 0;
+            em_id[i] = 0;
+            em_name[i] = 0;
+            em_x[i] = 0;
+            em_y[i] = 0;
+            em_w[i] = 0;
+            em_h[i] = 0;
+        }
+        em_next_id = 1;
+        return 0;
+    }
+
+    proc EmptyRegister(name: ptr, x: int, y: int, w: int, h: int, active: int) -> int
+    {
+        var slot: int;
+        var id: int;
+
+        if (name == 0) {
+            return -1;
+        }
+        if (w < 1) {
+            return -1;
+        }
+        if (h < 1) {
+            return -1;
+        }
+        if (EmptyFind(name) >= 0) {
+            return -1;
+        }
+        slot = EmptyFreeSlot();
+        if (slot < 0) {
+            return -1;
+        }
+        id = EmptyAllocId();
+        em_used[slot] = 1;
+        em_id[slot] = id;
+        em_name[slot] = name;
+        em_x[slot] = x;
+        em_y[slot] = y;
+        em_w[slot] = w;
+        em_h[slot] = h;
+        if (active != 0) {
+            em_active[slot] = 1;
+        } else {
+            em_active[slot] = 0;
+        }
+        return id;
+    }
+
+    proc EmptyFind(name: ptr) -> int
+    {
+        var i: int;
+
+        if (name == 0) {
+            return -1;
+        }
+        for i = 0 to 31 {
+            if (em_used[i] != 0) {
+                if (StrCmp(em_name[i], name) == 0) {
+                    return em_id[i];
+                }
+            }
+        }
+        return -1;
+    }
+
+    proc EmptyName(id: int) -> ptr
+    {
+        var slot: int;
+
+        slot = EmptySlotOf(id);
+        if (slot < 0) {
+            return 0;
+        }
+        return em_name[slot];
+    }
+
+    proc EmptySetActive(id: int, active: int) -> int
+    {
+        var slot: int;
+
+        slot = EmptySlotOf(id);
+        if (slot < 0) {
+            return -1;
+        }
+        if (active != 0) {
+            em_active[slot] = 1;
+        } else {
+            em_active[slot] = 0;
+        }
+        return 0;
+    }
+
+    proc EmptyGetActive(id: int) -> int
+    {
+        var slot: int;
+
+        slot = EmptySlotOf(id);
+        if (slot < 0) {
+            return 0;
+        }
+        return em_active[slot];
+    }
+
+    proc EmptyHit(x: int, y: int, w: int, h: int) -> int
+    {
+        var i: int;
+        var hx: int;
+        var hy: int;
+        var hw: int;
+        var hh: int;
+
+        if (w < 1) {
+            return -1;
+        }
+        if (h < 1) {
+            return -1;
+        }
+        for i = 0 to 31 {
+            if (em_used[i] != 0) {
+                if (em_active[i] != 0) {
+                    hx = em_x[i];
+                    hy = em_y[i];
+                    hw = em_w[i];
+                    hh = em_h[i];
+                    if (x < hx + hw) {
+                        if (x + w > hx) {
+                            if (y < hy + hh) {
+                                if (y + h > hy) {
+                                    return em_id[i];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return -1;
+    }

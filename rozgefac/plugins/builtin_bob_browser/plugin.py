@@ -1,4 +1,4 @@
-"""BOB prefab browser dock: linked `#import bob` assets, atlas frames, and `.anim` clips."""
+"""BOB prefab browser dock: Empty rectangles, linked `#import bob` assets, atlas frames, and `.anim` clips."""
 
 from __future__ import annotations
 

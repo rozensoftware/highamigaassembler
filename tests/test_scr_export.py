@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCREENS = ROOT / "examples" / "screens"
 RUNTIME = ROOT / "runtime" / "screen_runtime.has"
 BOB_MANAGER = ROOT / "runtime" / "bob_manager.has"
+EMPTY_MANAGER = ROOT / "runtime" / "empty_manager.has"
 VASM = shutil.which("vasmm68k_mot")
 VLINK = shutil.which("vlink")
 
@@ -991,3 +992,120 @@ def test_png_tileset_export_keeps_local_palette_import(tmp_path):
     text = export_has(load_scr(path), tmp_path / "maze.has")
     assert '#import palette "' in text
     assert "match_palette=scr_maze_pal" in text
+
+
+def _empty_body() -> str:
+    return (
+        "SCREEN room\n"
+        "FORMAT 3\n"
+        "MODE 320x256x32\n"
+        "BACKGROUND COLOR 0\n"
+        "DOUBLEBUFFER yes\n"
+        "EMPTY door X 40 Y 80 W 32 H 16 ACTIVE yes\n"
+        "EMPTY trap X 10 Y 10 W 8 H 8 ACTIVE no\n"
+    )
+
+
+def test_format1_rejects_empty():
+    with pytest.raises(ScrError, match="FORMAT 1 does not allow"):
+        parse_scr_text(
+            "SCREEN bad\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR 0\n"
+            "EMPTY door X 8 Y 8 W 16 H 16\n"
+        )
+
+
+def test_format2_rejects_empty(tmp_path):
+    _write_tileset(tmp_path / "tiles.png")
+    body = _maze_body().replace(
+        "BACKGROUND COLOR 0\n",
+        "BACKGROUND COLOR 0\nEMPTY door X 8 Y 8 W 16 H 16\n",
+    )
+    with pytest.raises(ScrError, match="FORMAT 2 does not allow"):
+        parse_scr_text(body, tmp_path / "bad.scr")
+
+
+def test_format3_empty_parse_roundtrip_and_export(tmp_path):
+    path = _write_scr(tmp_path / "room.scr", _empty_body())
+    doc = load_scr(path)
+    assert doc.format_version == 3
+    assert doc.has_empties
+    assert not doc.has_bobs
+    assert doc.empty_instances[0].name == "door"
+    assert doc.empty_instances[0].width == 32
+    assert doc.empty_instances[1].active is False
+    again = parse_scr_text(dump_scr(doc), path)
+    assert again.empty_instances[0].x == 40
+    assert "EMPTY door X 40 Y 80 W 32 H 16 ACTIVE yes" in dump_scr(doc)
+    omitted = parse_scr_text(
+        "SCREEN room\nFORMAT 3\nMODE 320x256x32\nBACKGROUND COLOR 0\n"
+        "EMPTY gate X 8 Y 8 W 16 H 16\n"
+    )
+    assert omitted.empty_instances[0].active is True
+    text = export_has(doc, tmp_path / "room.has")
+    assert "call EmptyMgrReset();" in text
+    assert 'EmptyRegister("door", 40, 80, 32, 16, 1)' in text
+    assert 'EmptyRegister("trap", 10, 10, 8, 8, 0)' in text
+    assert "CreateBob" not in text
+    assert "PasteBob" not in text
+
+
+def test_empty_rejects_bad_size_and_offscreen():
+    with pytest.raises(ScrError, match="at least 1x1"):
+        parse_scr_text(
+            "SCREEN room\nFORMAT 3\nMODE 320x256x32\nBACKGROUND COLOR 0\n"
+            "EMPTY door X 8 Y 8 W 0 H 16\n"
+        )
+    with pytest.raises(ScrError, match="outside the"):
+        parse_scr_text(
+            "SCREEN room\nFORMAT 3\nMODE 320x256x32\nBACKGROUND COLOR 0\n"
+            "EMPTY door X 300 Y 8 W 32 H 16\n"
+        )
+
+
+@pytest.mark.parametrize("cpu", ["68000", "68020"])
+def test_empty_manager_and_screen_compile_on_both_cpus(tmp_path, cpu):
+    probe = tmp_path / "empty_mgr_probe.has"
+    probe.write_text(
+        "\n".join(
+            [
+                "#pragma lockreg(a5);",
+                "extern func EmptyMgrReset() -> int;",
+                "extern func EmptyRegister(name: ptr, x: int, y: int, w: int, h: int, active: int) -> int;",
+                "extern func EmptyFind(name: ptr) -> int;",
+                "extern func EmptyName(id: int) -> ptr;",
+                "extern func EmptySetActive(id: int, active: int) -> int;",
+                "extern func EmptyGetActive(id: int) -> int;",
+                "extern func EmptyHit(x: int, y: int, w: int, h: int) -> int;",
+                "code probe:",
+                "    proc main() -> int {",
+                "        var id: int;",
+                "        var hit: int;",
+                "        var name: ptr;",
+                "        call EmptyMgrReset();",
+                '        id = EmptyRegister("door", 40, 80, 32, 16, 1);',
+                '        hit = EmptyHit(48, 84, 8, 8);',
+                "        name = EmptyName(hit);",
+                "        call EmptySetActive(id, 0);",
+                "        if (EmptyGetActive(id) != 0) {",
+                "            return -1;",
+                "        }",
+                '        if (EmptyFind("door") != id) {',
+                "            return -1;",
+                "        }",
+                "        if (name == 0) {",
+                "            return -1;",
+                "        }",
+                "        call EmptyMgrReset();",
+                "        return 0;",
+                "    }",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    path = _write_scr(tmp_path / "room.scr", _empty_body())
+    write_has(load_scr(path), tmp_path / "room.has")
+    _compile_has(EMPTY_MANAGER, tmp_path, cpu)
+    _compile_has(probe, tmp_path, cpu)
+    _compile_has(tmp_path / "room.has", tmp_path, cpu)
+    _compile_has(RUNTIME, tmp_path, cpu)

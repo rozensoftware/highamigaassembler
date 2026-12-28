@@ -109,7 +109,7 @@ class AnimFrameList(QListWidget):
             return
         payload = bytes(event.mimeData().data(BOB_MIME)).decode("utf-8")
         prefab = prefab_from_mime(payload)
-        if prefab is None or prefab.kind == "anim":
+        if prefab is None or prefab.kind in {"anim", "empty"}:
             event.ignore()
             return
         self._editor.add_prefab_frame(prefab)
@@ -267,7 +267,7 @@ class AnimEditor(QWidget):
 
     def add_prefab_frame(self, prefab: BobPrefab) -> Optional[ClipFrame]:
         resolved = self._resolve_prefab(prefab)
-        if resolved is None or resolved.kind == "anim":
+        if resolved is None or resolved.kind in {"anim", "empty"}:
             self._error.setText("Frames must be a linked BOB or atlas frame.")
             return None
         clip = ClipFrame(
@@ -509,6 +509,8 @@ class AnimEditor(QWidget):
                 return item
             if item.label == prefab.label:
                 return item
+        if prefab.kind == "empty":
+            return None
         return prefab if prefab.kind in {"bob", "atlas"} else None
 
     def _prefab_for_clip(self, clip: ClipFrame) -> Optional[BobPrefab]:

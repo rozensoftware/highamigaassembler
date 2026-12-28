@@ -2,8 +2,8 @@
 
 A `.scr` file describes one Amiga screen for a HAS game. Format 1 covers the
 display mode and a background. Format 2 adds a lores tileset and a maze map.
-Format 3 places BOB and animation instances and records whether init paints
-both chip buffers.
+Format 3 places BOB and animation instances, named Empty rectangles, and
+records whether init paints both chip buffers.
 
 `hasc` compiles HAS text. A `.scr` document is exported to HAS first:
 
@@ -29,8 +29,8 @@ from the **BOBs** dock. When the tileset `#import` uses `palette=game`, the
 preview quantizes BOB and tile pixels to that shared palette. Placed animations play on the canvas at 50 Hz while
 **Show Animation** is checked. Uncheck it to stop the clips and keep the
 current frame still while editing.
-The editor selects one tile, one placed BOB or animation, or nothing, and
-shows that choice as **Selected:**…. A canvas click paints a tile only while a
+The editor selects one tile, one placed BOB, animation, or Empty, or nothing,
+and shows that choice as **Selected:**…. A canvas click paints a tile only while a
 tile or erase is selected. Left-clicking a placed object selects it and clears
 the tile. Escape clears the selection.
 Double-click a `.scr` in the Project tree to open it.
@@ -39,13 +39,16 @@ Kind **Screen** configures a new `assets/<name>.scr`: the project screen mode,
 background color register or PNG/IFF, and an optional lores PNG/IFF or TexturePacker XML tileset. A tileset writes a format 2 maze with
 every cell empty. Creating a screen also writes `assets/<name>.has` when that
 companion does not already exist. Kind **Animation** writes
-`assets/<name>.anim`. The **BOBs** dock lists linked `#import bob` assets,
-imported atlas frames, and saved `.anim` clips. Atlas **Properties** check
-frames to add or remove those BOBs from the `#import` and the paste list. Drag a prefab onto the screen, or click
+`assets/<name>.anim`. The **BOBs** dock always lists **Empty** first, then
+linked `#import bob` assets, imported atlas frames, and saved `.anim` clips.
+Atlas **Properties** check frames to add or remove those BOBs from the `#import`
+and the paste list. Drag a prefab onto the screen, or click
 the prefab and then click the canvas. Left-click a placed object to select and
-move it. Right-click a placed BOB or animation to edit Name, Visible, Priority,
+move it. A selected Empty shows resize handles. Right-click a placed BOB or animation to edit Name, Visible, Priority,
 Opaque, and Spot. That properties dialog is three times as wide as its content hint.
 The Spot preview offers the four corners, center, or a pixel chosen with the mouse.
+Right-click an Empty to edit Name, Active, X, Y, W, and H. The Amiga program
+never draws Empty rectangles.
 
 ## Animation clips (`.anim`)
 
@@ -177,11 +180,12 @@ DOUBLEBUFFER yes
 BOB player PREFAB player FROM "assets/player.png" X 40 Y 80 SPOT center VISIBLE yes PRIORITY 10 OPAQUE no
 BOB walk0 PREFAB walk_frame_0 FROM "assets/walk.xml" FRAME walk_0 X 120 Y 90 VISIBLE yes PRIORITY 5 OPAQUE no
 ANIM walker PREFAB walk FROM "walk.anim" X 40 Y 80 SPOT tl VISIBLE yes PRIORITY 10 OPAQUE no
+EMPTY door X 200 Y 120 W 32 H 16 ACTIVE yes
 ```
 
 Format 3 keeps the format 1 background rules. Tileset keys are optional; when
-present they follow the format 2 lores maze rules. `BOB` and `ANIM` records
-come before `MAP`.
+present they follow the format 2 lores maze rules. `BOB`, `ANIM`, and `EMPTY`
+records come before `MAP`.
 
 - `DOUBLEBUFFER` is `yes` or `no`. The default is `yes`. Mode 0 and mode 1 still
   allocate both chip buffers. `yes` pastes visible BOBs into both buffers at
@@ -216,8 +220,15 @@ come before `MAP`.
   while **Show Animation** is checked. Unchecking **Show Animation** stops
   playback and holds the current frame. A one-shot clip holds its last frame.
 - Format 1 and format 2 reject `ANIM`.
+- Each `EMPTY` line names one rectangle. The name is a HAS identifier and must
+  be unique among `EMPTY` names on that screen. It may match a `BOB` or `ANIM`
+  name because the lookup tables are separate. `X` and `Y` are the top-left.
+  `W` and `H` are at least 1, and the whole box must stay on the screen.
+  Omitted `ACTIVE` defaults to `yes`. Inactive rectangles stay registered;
+  `EmptyHit` skips them. A screen may place at most 32 `EMPTY` records.
+- Format 1 and format 2 reject `EMPTY`.
 
-Saving a format 1 or 2 screen after placing a BOB or animation, or after
+Saving a format 1 or 2 screen after placing a BOB, animation, or Empty, or after
 turning double buffering off, writes format 3.
 
 The generated show HAS declares `extern` prefab and palette labels already
@@ -230,8 +241,10 @@ creates every static instance with `CreateBob`, creates each animation with
 `AddBobAnimationFrame`, and `PlayBobAnimation`, registers placed names with
 `BobRegister` or `BobRegisterAnim`, sets each Spot with `BobSetSpot`, and
 pastes the visible ones with `PasteBobSpot`.
-`scr_<name>_release` calls `BobMgrReset()` so spawned BOBs and placed
-animations leave with the screen, then zeros the published handles. The
+`scr_<name>_show` also calls `EmptyMgrReset()` and `EmptyRegister` for each
+`EMPTY` when the screen places one. `scr_<name>_release` calls `BobMgrReset()`
+so spawned BOBs and placed animations leave with the screen, then zeros the
+published handles, and calls `EmptyMgrReset()` when the screen placed an Empty. The
 dispatcher calls companion `destroy` first, then `release`. Companion `init`
 still returns `scr_<name>_show()`. Call `HeapInit()` once after `TakeSystem()`
 and before `ScreenStart()`. A new-project `main.has` already does that. Each
@@ -241,6 +254,32 @@ The stock Makefile links `bob.s`, `bob_animation.s`, `runtime/bob_manager.has`,
 and generated `bob_catalog.has` when any `.scr` contains a `BOB` or `ANIM`
 line, and rebuilds generated screen HAS when a referenced `.anim` clip
 changes.
+
+Companion `action` can test a named Empty rectangle and turn it off:
+
+```has
+extern func EmptyFind(name: ptr) -> int;
+extern func EmptyHit(x: int, y: int, w: int, h: int) -> int;
+extern func EmptySetActive(id: int, active: int) -> int;
+
+proc scr_mine_room_action() -> int
+{
+    var id: int;
+
+    id = EmptyHit(player_x, player_y, player_w, player_h);
+    if (id == EmptyFind("door")) {
+        call EmptySetActive(id, 0);
+    }
+    return 0;
+}
+```
+
+`EmptyHit` returns the first active rectangle, in placement order, whose
+half-open box overlaps the probe, or `-1`. Overlap matches the editor: a
+probe overlaps when `x < hx+hw`, `x+w > hx`, `y < hy+hh`, and `y+h > hy`.
+A probe with width or height below 1 misses. `EmptyName(id)` returns the
+name pointer, or `0`. Inactive rectangles stay registered; `EmptyHit` skips
+them. See [LIBRARY_REFERENCE.md](LIBRARY_REFERENCE.md#empty_managerhas--named-empty-rectangles).
 
 Placed animations auto-play. After companion `action` returns `0` (stay), the
 dispatcher calls generated `scr_<name>_animate`. Show paints the backdrop
@@ -438,16 +477,19 @@ from the HAS root, and links those objects with `main`. Library objects depend
 on `rozgefac.mk`, so a regenerated flag set rebuilds `graphics.o`. An older
 project Makefile needs `make clean` after that first regenerate, unless its
 library rule already depends on `rozgefac.mk`. `rozgefac.mk` supplies
-`SCR_EXPORT`, `SCREEN_RUNTIME`, and `BOB_MANAGER`. The stock Makefile also links
+`SCR_EXPORT`, `SCREEN_RUNTIME`, `BOB_MANAGER`, and `EMPTY_MANAGER`. The stock Makefile also links
 `tilemap` whenever the project has a `.scr`, because `screen_runtime.has` stamps
 maze cells with `BlitTile`. The stock Makefile also links `bob` and
 `bob_animation`, compiles `bob_manager.has`, and generates `bob_catalog.has`
-when a `.scr` places a BOB or ANIM. Check `tilemap` in the New Project library
+when a `.scr` places a BOB or ANIM. It compiles `empty_manager.has` and links
+`str.s` when a `.scr` places an `EMPTY`. An Empty-only screen does not need
+`bob`. Check `tilemap` in the New Project library
 list when you plan to paint a format 2 maze, and check `bob` when you place
 BOBs or animations if that Makefile does not add `bob.o` itself. Existing
 projects keep their own Makefile; add the same export, companion, dispatch,
 catalog, compile, and link rules if that Makefile still builds only `MAIN_HAS`
-or only generated screen HAS. Existing `main.has` files need one `HeapInit()`
+or only generated screen HAS. An older Makefile also needs the Empty compile
+and `str.s` link rules when a `.scr` places an `EMPTY`. Existing `main.has` files need one `HeapInit()`
 after `TakeSystem()`. Keep screen file stems unique across the project root
 and `assets/`. The Makefile compiles the companion HAS that sits next to each
 `.scr`; the generated dispatcher uses the `SCREEN` name for

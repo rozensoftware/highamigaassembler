@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import QByteArray, QMimeData, QSize, Qt
-from PySide6.QtGui import QDrag, QIcon, QImage, QPixmap
+from PySide6.QtGui import QColor, QDrag, QIcon, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
@@ -19,6 +19,7 @@ from rozgefac.core.plugin_api import HostAPI
 from rozgefac.services.bob_prefabs import (
     BOB_MIME,
     BobPrefab,
+    empty_prefab,
     list_bob_prefabs,
     prefab_to_mime,
 )
@@ -60,7 +61,7 @@ class BobBrowserPanel(QWidget):
         )
         layout = QVBoxLayout(self)
         self._hint = QLabel(
-            "Drag a BOB or animation onto the Screen editor, or click a prefab and then click the screen. With the Animation editor open, click a BOB to arm Add frame."
+            "Drag Empty, a BOB, or an animation onto the Screen editor, or click a prefab and then click the screen. With the Animation editor open, click a BOB to arm Add frame."
         )
         self._hint.setWordWrap(True)
         layout.addWidget(self._hint)
@@ -78,15 +79,15 @@ class BobBrowserPanel(QWidget):
     def refresh(self) -> None:
         self._list.clear()
         root = self._host.project.root
-        prefabs = list_bob_prefabs(root)
-        if not prefabs:
+        prefabs = [empty_prefab(), *list_bob_prefabs(root)]
+        if len(prefabs) == 1:
             self._hint.setText(
-                "No linked BOB prefabs. Add a #import bob or atlas in Add Asset…, then refresh. Saved .anim clips also appear here."
+                "Empty is always available. Add a #import bob or atlas in Add Asset…, then refresh. Saved .anim clips also appear here."
             )
-            return
-        self._hint.setText(
-            "Drag a BOB or animation onto the Screen editor, or click a prefab and then click the screen. With the Animation editor open, click a BOB to arm Add frame."
-        )
+        else:
+            self._hint.setText(
+                "Drag Empty, a BOB, or an animation onto the Screen editor, or click a prefab and then click the screen. With the Animation editor open, click a BOB to arm Add frame."
+            )
         for prefab in prefabs:
             item = QListWidgetItem(prefab.display_name)
             item.setData(Qt.ItemDataRole.UserRole, prefab)
@@ -107,6 +108,14 @@ class BobBrowserPanel(QWidget):
         self._list.setCurrentRow(-1)
 
     def _icon_for(self, prefab: BobPrefab, root: Optional[Path]) -> Optional[QIcon]:
+        if prefab.kind == "empty":
+            pix = QPixmap(48, 48)
+            pix.fill(QColor(24, 24, 32))
+            painter = QPainter(pix)
+            painter.setPen(QPen(QColor(80, 200, 255), 2))
+            painter.drawRect(8, 12, 32, 24)
+            painter.end()
+            return QIcon(pix)
         image = self._image_for(prefab, root)
         if image is None or image.isNull():
             return None

@@ -132,6 +132,7 @@ def test_bob_browser_lists_saved_animations(qapp, tmp_path: Path):
         assert isinstance(panel, BobBrowserPanel)
         panel.refresh()
         texts = [panel._list.item(i).text() for i in range(panel._list.count())]
+        assert texts[0] == "Empty"
         assert "hero" in texts
         assert any("walk" in text for text in texts)
     finally:

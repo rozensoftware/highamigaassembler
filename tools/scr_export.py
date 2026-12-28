@@ -3,7 +3,8 @@
 
 A `.scr` file describes one screen: display mode plus either a solid
 color-register backdrop or a full-screen PNG/IFF picture. Format 2 adds a lores
-tileset and a maze map. Format 3 adds DOUBLEBUFFER, placed BOB instances, and placed ANIM instances.
+tileset and a maze map. Format 3 adds DOUBLEBUFFER, placed BOB instances,
+placed ANIM instances, and placed EMPTY rectangles.
 The exporter writes loopless show HAS that calls `runtime/screen_runtime.has`.
 Companion `<name>.has` holds init/action/destroy. `--dispatch` writes the
 screen manager map. The game program owns TakeSystem, the frame loop, and
@@ -84,6 +85,14 @@ _BOB_RE = re.compile(
     r"\s*$",
     re.IGNORECASE,
 )
+_EMPTY_RE = re.compile(
+    r"^([A-Za-z_][A-Za-z0-9_]*)\s+"
+    r"X\s+(-?\d+)\s+Y\s+(-?\d+)\s+"
+    r"W\s+(-?\d+)\s+H\s+(-?\d+)"
+    r"(?:\s+ACTIVE\s+(yes|no))?"
+    r"\s*$",
+    re.IGNORECASE,
+)
 _IMPORT_RE = re.compile(
     r'^\s*#import\s+(\w+)\s+"([^"]+)"\s+as\s+([A-Za-z_][A-Za-z0-9_]*)'
     r"(.*?);\s*(?://.*)?$"
@@ -92,7 +101,8 @@ _IMPORT_RE = re.compile(
 REQUIRED_KEYS = ("SCREEN", "FORMAT", "MODE", "BACKGROUND")
 FORMAT1_KEYS = REQUIRED_KEYS + ("DITHER",)
 FORMAT2_KEYS = FORMAT1_KEYS + ("TILESET", "TILE", "MAP")
-FORMAT3_KEYS = FORMAT2_KEYS + ("DOUBLEBUFFER", "BOB", "ANIM")
+FORMAT3_KEYS = FORMAT2_KEYS + ("DOUBLEBUFFER", "BOB", "ANIM", "EMPTY")
+EMPTY_MGR_MAX = 32
 TILE_KEYS = ("TILESET", "TILE", "MAP")
 
 
@@ -143,6 +153,18 @@ class AnimInstance:
 
 
 @dataclass(frozen=True)
+class EmptyInstance:
+    """One placed empty rectangle on a format-3 screen."""
+
+    name: str
+    x: int = 0
+    y: int = 0
+    width: int = 32
+    height: int = 32
+    active: bool = True
+
+
+@dataclass(frozen=True)
 class ScreenDoc:
     """Validated format-1, format-2, or format-3 screen description."""
 
@@ -163,6 +185,7 @@ class ScreenDoc:
     double_buffer: bool = True
     bob_instances: tuple[BobInstance, ...] = ()
     anim_instances: tuple[AnimInstance, ...] = ()
+    empty_instances: tuple[EmptyInstance, ...] = ()
 
     @property
     def gfx_mode(self) -> int:
@@ -235,6 +258,10 @@ class ScreenDoc:
     @property
     def has_anims(self) -> bool:
         return bool(self.anim_instances)
+
+    @property
+    def has_empties(self) -> bool:
+        return bool(self.empty_instances)
 
     @property
     def has_objects(self) -> bool:
@@ -859,6 +886,59 @@ def format_anim_line(instance: AnimInstance) -> str:
     )
 
 
+def parse_empty_line(
+    value: str,
+    line_no: int,
+    *,
+    width: int,
+    height: int,
+) -> EmptyInstance:
+    """Parse one FORMAT 3 EMPTY record."""
+    match = _EMPTY_RE.match(value.strip())
+    if not match:
+        raise ScrError(
+            f"line {line_no}: EMPTY must be "
+            "NAME X n Y n W n H n [ACTIVE yes|no]"
+        )
+    name = match.group(1)
+    x = int(match.group(2), 10)
+    y = int(match.group(3), 10)
+    rect_w = int(match.group(4), 10)
+    rect_h = int(match.group(5), 10)
+    active = True if match.group(6) is None else _parse_yes_no(match.group(6), line_no, "ACTIVE")
+    if rect_w < 1 or rect_h < 1:
+        raise ScrError(
+            f"line {line_no}: EMPTY {name} size {rect_w}x{rect_h} must be at least 1x1"
+        )
+    if x < 0 or y < 0 or x + rect_w > width or y + rect_h > height:
+        raise ScrError(
+            f"line {line_no}: EMPTY {name} box {x},{y} {rect_w}x{rect_h} "
+            f"is outside the {width}x{height} screen"
+        )
+    return EmptyInstance(
+        name=name,
+        x=x,
+        y=y,
+        width=rect_w,
+        height=rect_h,
+        active=active,
+    )
+
+
+def format_empty_line(instance: EmptyInstance) -> str:
+    """Serialize one EMPTY instance to a `.scr` line."""
+    return " ".join(
+        [
+            f"EMPTY {instance.name}",
+            f"X {instance.x}",
+            f"Y {instance.y}",
+            f"W {instance.width}",
+            f"H {instance.height}",
+            f"ACTIVE {'yes' if instance.active else 'no'}",
+        ]
+    )
+
+
 def unique_bob_name(prefab: str, existing: Sequence[str]) -> str:
     """Return a unique HAS identifier based on a prefab label."""
     stem = prefab if _NAME_RE.match(prefab) else "bob"
@@ -876,6 +956,7 @@ def parse_scr_text(text: str, source_path: Optional[Path] = None) -> ScreenDoc:
     map_rows: list[tuple[int, ...]] = []
     bob_values: list[tuple[str, int]] = []
     anim_values: list[tuple[str, int]] = []
+    empty_values: list[tuple[str, int]] = []
     map_started = False
     map_line = 0
 
@@ -913,6 +994,11 @@ def parse_scr_text(text: str, source_path: Optional[Path] = None) -> ScreenDoc:
             if not value:
                 raise ScrError(f"line {line_no}: ANIM needs a value")
             anim_values.append((value, line_no))
+            continue
+        if key == "EMPTY":
+            if not value:
+                raise ScrError(f"line {line_no}: EMPTY needs a value")
+            empty_values.append((value, line_no))
             continue
         if key not in FORMAT3_KEYS:
             raise ScrError(f"line {line_no}: unknown key {match.group(1)!r}")
@@ -952,6 +1038,8 @@ def parse_scr_text(text: str, source_path: Optional[Path] = None) -> ScreenDoc:
             extra.append("BOB")
         if anim_values:
             extra.append("ANIM")
+        if empty_values:
+            extra.append("EMPTY")
         if extra:
             raise ScrError(
                 "FORMAT 1 does not allow "
@@ -964,6 +1052,8 @@ def parse_scr_text(text: str, source_path: Optional[Path] = None) -> ScreenDoc:
             extra.append("BOB")
         if anim_values:
             extra.append("ANIM")
+        if empty_values:
+            extra.append("EMPTY")
         if extra:
             raise ScrError(
                 "FORMAT 2 does not allow "
@@ -1114,6 +1204,27 @@ def parse_scr_text(text: str, source_path: Optional[Path] = None) -> ScreenDoc:
         seen_bobs.add(instance.name)
         anim_instances.append(instance)
 
+    empty_instances: list[EmptyInstance] = []
+    seen_empties: set[str] = set()
+    if empty_values and format_version != FORMAT_3:
+        raise ScrError("EMPTY records require FORMAT 3")
+    if len(empty_values) > EMPTY_MGR_MAX:
+        raise ScrError(
+            f"EMPTY records are capped at {EMPTY_MGR_MAX} per screen "
+            f"(got {len(empty_values)})"
+        )
+    for value, line_no in empty_values:
+        instance = parse_empty_line(
+            value,
+            line_no,
+            width=width,
+            height=height,
+        )
+        if instance.name in seen_empties:
+            raise ScrError(f"line {line_no}: duplicate EMPTY name {instance.name!r}")
+        seen_empties.add(instance.name)
+        empty_instances.append(instance)
+
     common = dict(
         name=name,
         mode=mode,
@@ -1128,6 +1239,7 @@ def parse_scr_text(text: str, source_path: Optional[Path] = None) -> ScreenDoc:
         double_buffer=double_buffer,
         bob_instances=tuple(bob_instances),
         anim_instances=tuple(anim_instances),
+        empty_instances=tuple(empty_instances),
     )
 
     if color_match:
@@ -1162,6 +1274,7 @@ def parse_scr_text(text: str, source_path: Optional[Path] = None) -> ScreenDoc:
             double_buffer=double_buffer,
             bob_instances=tuple(bob_instances),
             anim_instances=tuple(anim_instances),
+            empty_instances=tuple(empty_instances),
         )
 
     raise ScrError(
@@ -1204,6 +1317,8 @@ def dump_scr(doc: ScreenDoc) -> str:
             lines.append(format_bob_line(instance))
         for instance in doc.anim_instances:
             lines.append(format_anim_line(instance))
+        for instance in doc.empty_instances:
+            lines.append(format_empty_line(instance))
     if doc.has_tiles:
         lines.append(f'TILESET "{doc.tileset_path}"')
         lines.append(f"TILE {doc.tile_size}")
@@ -1774,6 +1889,22 @@ def _emit_bob_paste(doc: ScreenDoc, lines: list[str]) -> None:
         )
 
 
+def _empty_register_lines(doc: ScreenDoc) -> list[str]:
+    """Register placed EMPTY rectangles after the backdrop is painted."""
+    lines = [
+        "        call EmptyMgrReset();",
+    ]
+    for instance in doc.empty_instances:
+        active = 1 if instance.active else 0
+        lines.append(
+            f'        if (EmptyRegister("{instance.name}", {instance.x}, {instance.y}, '
+            f"{instance.width}, {instance.height}, {active}) < 0) {{"
+        )
+        lines.append("            return -1;")
+        lines.append("        }")
+    return lines
+
+
 def export_has(doc: ScreenDoc, output_path: Path) -> str:
     """Return generated HAS for one screen. The result contains no frame loop."""
     output_path = Path(output_path)
@@ -1931,6 +2062,13 @@ def export_has(doc: ScreenDoc, output_path: Path) -> str:
             )
         if doc.double_buffer or doc.has_anims:
             lines.append("extern func SwapScreen() -> int;")
+    if doc.has_empties:
+        lines.extend(
+            [
+                "extern func EmptyMgrReset() -> int;",
+                "extern func EmptyRegister(name: ptr, x: int, y: int, w: int, h: int, active: int) -> int;",
+            ]
+        )
     lines.extend(
         [
             "",
@@ -1959,7 +2097,11 @@ def export_has(doc: ScreenDoc, output_path: Path) -> str:
         if palette:
             lines.append(f"        call LoadPalette(&{palette}, {doc.color_count});")
 
-    needs_tail = doc.has_objects or (doc.format_version == FORMAT_3 and not doc.double_buffer)
+    needs_tail = (
+        doc.has_objects
+        or doc.has_empties
+        or (doc.format_version == FORMAT_3 and not doc.double_buffer)
+    )
     if doc.has_tiles:
         color = 0 if doc.color is None else doc.color
         lines.extend(
@@ -2097,8 +2239,12 @@ def export_has(doc: ScreenDoc, output_path: Path) -> str:
             if doc.has_anims:
                 lines.append("        call BobRememberVisible();")
             lines.append("        call SwapScreen();")
+        if doc.has_empties:
+            lines.extend(_empty_register_lines(doc))
         lines.append("        return 0;")
     elif needs_tail:
+        if doc.has_empties:
+            lines.extend(_empty_register_lines(doc))
         lines.append("        return 0;")
 
     lines.extend(
@@ -2140,6 +2286,8 @@ def export_has(doc: ScreenDoc, output_path: Path) -> str:
         for instance in doc.anim_instances:
             handle = doc.anim_handle(instance)
             lines.append(f"        {handle} = 0;")
+    if doc.has_empties:
+        lines.append("        call EmptyMgrReset();")
     lines.extend(["        return 0;", "    }", ""])
     return "\n".join(lines)
 
@@ -2244,6 +2392,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             extra = f", bobs={len(doc.bob_instances)}" if doc.has_bobs else ""
             if doc.has_anims:
                 extra += f", anims={len(doc.anim_instances)}"
+            if doc.has_empties:
+                extra += f", empties={len(doc.empty_instances)}"
             print(f"{scr_path}: OK ({doc.name}, {doc.mode}, {kind}{extra})")
             return 0
         if args.ensure_codebehind:

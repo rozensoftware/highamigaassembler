@@ -21,6 +21,7 @@ Libraries with dedicated documentation are listed first; libraries documented he
 | `sprite.s`        | Hardware DMA sprites (8 slots)            | [SPRITE_TOOLS_OVERVIEW.md](SPRITE_TOOLS_OVERVIEW.md) + this file |
 | `bob.s`           | Blitter Objects (software sprites)        | this file                                            |
 | `runtime/bob_manager.has` | Named BOB ids, find/move/spawn/draw, animation slots | this file                                            |
+| `runtime/empty_manager.has` | Named Empty rectangles, find/active/hit by id | this file                                            |
 | `textbob.s`       | Bake font text into BOB handles           | this file (Text BOBs)                                |
 | `tilemap.s`       | Opaque + colour-0 cookie-cut tile blit for `#import` tilesets/maps | this file + [DEVELOPERS_GUIDE.md](DEVELOPERS_GUIDE.md#guide-multi-layer-tiled-maps) |
 | `collision.s`     | Pixel-accurate BOB↔tile and BOB↔BOB collision (blitter A&B + `BLTZERO`) | this file + [DEVELOPERS_GUIDE.md](DEVELOPERS_GUIDE.md#guide-pixel-collision) |
@@ -1074,6 +1075,35 @@ Manual projects can call `BobRegisterPrefab("player", &player)` themselves.
 Format 3 screen show registers placed names; `scr_<name>_release` calls
 `BobMgrReset()`. Do not `DestroyBob` a frame returned by `AnimateBob`; the
 animation owns those handles. See [SCREEN_FILE.md](SCREEN_FILE.md).
+
+---
+
+## empty_manager.has — Named Empty rectangles
+
+[`runtime/empty_manager.has`](../runtime/empty_manager.has) stores FORMAT 3
+`EMPTY` rectangles. It does not draw, allocate heap, or paste. Live slots are
+capped at 32. Ids start at 1; `0` and `-1` mean none. String names are
+NUL-terminated pointers; HAS string literals such as `"door"` work as those
+pointers. `EmptyFind` uses `StrCmp`, so the stock Makefile links `str.s` when
+a `.scr` places an `EMPTY`. After `TakeSystem()`, `a5` stays CUSTOM.
+
+| Call | Result |
+|------|--------|
+| `EmptyMgrReset()` | Clear every registered rectangle |
+| `EmptyRegister(name, x, y, w, h, active)` | Register one placed instance; returns id or `-1` |
+| `EmptyFind(name)` | Return the id, or `-1` |
+| `EmptyName(id)` | Name pointer, or `0` |
+| `EmptySetActive(id, active)` | Set the active flag from code |
+| `EmptyGetActive(id)` | `1` or `0` |
+| `EmptyHit(x, y, w, h)` | Id of the first active rectangle that overlaps the probe, or `-1` |
+
+Overlap uses half-open boxes: rectangles overlap when `x < hx+hw`, `x+w > hx`,
+`y < hy+hh`, and `y+h > hy`. A probe with `w < 1` or `h < 1` misses. Inactive
+rectangles stay registered; `EmptyHit` skips them. If several active rectangles
+overlap the probe, `EmptyHit` returns the first placed instance (`.scr` /
+registration order). Format 3 screen show calls `EmptyMgrReset()` after the
+backdrop, then `EmptyRegister` for each `EMPTY` in file order.
+`scr_<name>_release` calls `EmptyMgrReset()`. See [SCREEN_FILE.md](SCREEN_FILE.md).
 
 ---
 

@@ -6,6 +6,13 @@ All notable changes to the HAS (High Assembler) project will be documented in th
 
 ### Added
 
+- **Screen Empty prefabs**: the **BOBs** dock always lists **Empty** first.
+  Drag or click-place it on a `.scr` screen as a named rectangle. Move, scale,
+  and edit Name / Active / X / Y / W / H. FORMAT 3 stores `EMPTY` records.
+  Generated show registers them with `runtime/empty_manager.has`. Companion
+  code can `EmptyFind`, `EmptyHit`, and `EmptySetActive` by integer id. The
+  Amiga program never draws Empty rectangles. An Empty-only screen does not
+  need `bob`.
 - **Shared BOB and tile palette**: `#import bob`, `#import atlas`, and
   `#import tileset` accept `palette=<name>`. Imports with the same name wait
   until the translation unit is parsed, then build one Amiga palette and

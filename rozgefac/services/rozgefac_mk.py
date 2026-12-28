@@ -70,6 +70,7 @@ LIB_OBJS := {lib_objs if lib_objs else ""}
 SCR_EXPORT := $(PYTHON) $(HAS_ROOT)/tools/scr_export.py
 SCREEN_RUNTIME := $(HAS_ROOT)/runtime/screen_runtime.has
 BOB_MANAGER := $(HAS_ROOT)/runtime/bob_manager.has
+EMPTY_MANAGER := $(HAS_ROOT)/runtime/empty_manager.has
 """
     out.write_text(content, encoding="utf-8")
     return out

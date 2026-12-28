@@ -30,6 +30,7 @@ SCREEN_BOB_CATALOG_OBJ :=
 SCREEN_HEAP_OBJ :=
 SCREEN_STR_OBJ :=
 SCREEN_HELPERS_OBJ :=
+SCREEN_EMPTY_MGR_OBJ :=
 ifneq ($(SCREEN_SRCS),)
 	SCREEN_RUNTIME_OBJ := $(BUILD_DIR)/screen_runtime.o
 	ifeq ($(filter $(BUILD_DIR)/tilemap.o,$(LIB_OBJS)),)
@@ -56,6 +57,13 @@ ifneq ($(SCREEN_SRCS),)
 		SCREEN_BOB_CATALOG_HAS := $(BUILD_DIR)/screens/bob_catalog.has
 		SCREEN_BOB_CATALOG_OBJ := $(BUILD_DIR)/screens/bob_catalog.o
 	endif
+	SCREEN_EMPTY_SCRS := $(shell grep -l -E '^[[:space:]]*EMPTY[[:space:]]' $(SCREEN_SRCS) 2>/dev/null)
+	ifneq ($(SCREEN_EMPTY_SCRS),)
+		ifeq ($(filter $(BUILD_DIR)/str.o,$(LIB_OBJS)),)
+			SCREEN_STR_OBJ := $(BUILD_DIR)/str.o
+		endif
+		SCREEN_EMPTY_MGR_OBJ := $(BUILD_DIR)/empty_manager.o
+	endif
 endif
 
 all: $(BUILD_DIR) $(EXE_FILE)
@@ -72,7 +80,7 @@ $(BUILD_DIR):
 	@mkdir -p $(BUILD_DIR)/gen 2>/dev/null || true
 	@mkdir -p $(BUILD_DIR)/screens 2>/dev/null || true
 
-$(EXE_FILE): $(MAIN_OBJ) $(SCREEN_OBJS) $(SCREEN_CODE_OBJS) $(SCREEN_DISPATCH_OBJ) $(SCREEN_MAIN_OBJ) $(SCREEN_RUNTIME_OBJ) $(SCREEN_TILEMAP_OBJ) $(SCREEN_BOB_OBJ) $(SCREEN_BOB_ANIM_OBJ) $(SCREEN_BOB_MGR_OBJ) $(SCREEN_BOB_CATALOG_OBJ) $(SCREEN_HEAP_OBJ) $(SCREEN_STR_OBJ) $(SCREEN_HELPERS_OBJ) $(LIB_OBJS)
+$(EXE_FILE): $(MAIN_OBJ) $(SCREEN_OBJS) $(SCREEN_CODE_OBJS) $(SCREEN_DISPATCH_OBJ) $(SCREEN_MAIN_OBJ) $(SCREEN_RUNTIME_OBJ) $(SCREEN_TILEMAP_OBJ) $(SCREEN_BOB_OBJ) $(SCREEN_BOB_ANIM_OBJ) $(SCREEN_BOB_MGR_OBJ) $(SCREEN_BOB_CATALOG_OBJ) $(SCREEN_EMPTY_MGR_OBJ) $(SCREEN_HEAP_OBJ) $(SCREEN_STR_OBJ) $(SCREEN_HELPERS_OBJ) $(LIB_OBJS)
 	@echo "Linking -> $(notdir $@)"
 	$(VLINK) $(VLINK_FLAGS) $^ -o $@
 
@@ -145,6 +153,13 @@ $(BUILD_DIR)/bob_manager.s: $(BOB_MANAGER) | $(BUILD_DIR)
 $(BUILD_DIR)/bob_manager.o: $(BUILD_DIR)/bob_manager.s
 	$(VASM) $(VASM_FLAGS) -o $@ $<
 
+$(BUILD_DIR)/empty_manager.s: $(EMPTY_MANAGER) | $(BUILD_DIR)
+	@echo "Compiling empty_manager.has -> $(notdir $@)"
+	PYTHONPATH=$(PYTHONPATH) $(HASC) $(HASC_FLAGS) "$(abspath $<)" -o "$(abspath $@)"
+
+$(BUILD_DIR)/empty_manager.o: $(BUILD_DIR)/empty_manager.s
+	$(VASM) $(VASM_FLAGS) -o $@ $<
+
 $(BUILD_DIR)/screen_main.s: $(SCREEN_MAIN) | $(BUILD_DIR)
 	@echo "Compiling $(SCREEN_MAIN) -> $(notdir $@)"
 	PYTHONPATH=$(PYTHONPATH) $(HASC) $(HASC_FLAGS) "$(abspath $<)" -o "$(abspath $@)"
@@ -158,7 +173,7 @@ $(ASM_SOURCE): $(MAIN_HAS) rozgefac_assets.has $(wildcard assets/*) $(SCREEN_HAS
 	PYTHONPATH=$(PYTHONPATH) $(HASC) $(HASC_FLAGS) "$(abspath $(MAIN_HAS))" -o "$(abspath $(ASM_SOURCE))"
 
 compile: $(ASM_SOURCE) $(SCREEN_HAS) $(SCREEN_CODE_HAS) $(SCREEN_DISPATCH_HAS) $(SCREEN_MAIN) $(SCREEN_BOB_CATALOG_HAS)
-assemble: $(MAIN_OBJ) $(SCREEN_OBJS) $(SCREEN_CODE_OBJS) $(SCREEN_DISPATCH_OBJ) $(SCREEN_MAIN_OBJ) $(SCREEN_RUNTIME_OBJ) $(SCREEN_BOB_ANIM_OBJ) $(SCREEN_BOB_MGR_OBJ) $(SCREEN_BOB_CATALOG_OBJ)
+assemble: $(MAIN_OBJ) $(SCREEN_OBJS) $(SCREEN_CODE_OBJS) $(SCREEN_DISPATCH_OBJ) $(SCREEN_MAIN_OBJ) $(SCREEN_RUNTIME_OBJ) $(SCREEN_BOB_ANIM_OBJ) $(SCREEN_BOB_MGR_OBJ) $(SCREEN_BOB_CATALOG_OBJ) $(SCREEN_EMPTY_MGR_OBJ)
 link: $(EXE_FILE)
 
 clean:
@@ -172,4 +187,5 @@ help:
 	@echo "screen_main.has manages the current screen; screen_dispatch.has is generated"
 	@echo "Link tilemap.s with screen_runtime.has (the stock Makefile adds it when *.scr exist)."
 	@echo "Link bob.s, bob_animation.s, bob_manager.has, and bob_catalog.has when a .scr places a BOB or ANIM."
+	@echo "Link empty_manager.has and str.s when a .scr places an EMPTY rectangle."
 	@echo "Rebuild generated screen HAS when assets/*.anim clips change."

@@ -11,13 +11,15 @@ from rozgefac.services.asset_registry import load_registry, parse_options_string
 from rozgefac.services.atlas_xml import list_atlas_sprites, resolve_atlas_companion_png
 
 BOB_MIME = "application/x-rozgefac-bob-prefab"
+EMPTY_PREFAB_KIND = "empty"
+EMPTY_PREFAB_LABEL = "empty"
 
 
 @dataclass(frozen=True)
 class BobPrefab:
-    """One reusable BOB definition: a `#import bob`, atlas frame, or `.anim` clip."""
+    """One reusable BOB definition: a `#import bob`, atlas frame, `.anim` clip, or Empty."""
 
-    kind: str  # "bob" | "atlas" | "anim"
+    kind: str  # "bob" | "atlas" | "anim" | "empty"
     label: str
     source_path: str
     frame: Optional[str] = None
@@ -33,11 +35,22 @@ class BobPrefab:
 
     @property
     def display_name(self) -> str:
+        if self.kind == "empty":
+            return "Empty"
         if self.kind == "anim":
             return f"anim:{self.label}"
         if self.frame:
             return f"{self.atlas_label}/{self.frame}"
         return self.label
+
+
+def empty_prefab() -> BobPrefab:
+    """Built-in Screen editor rectangle. Always available; not an imported asset."""
+    return BobPrefab(
+        kind=EMPTY_PREFAB_KIND,
+        label=EMPTY_PREFAB_LABEL,
+        source_path="",
+    )
 
 
 def atlas_frame_label(name: str, prefix: str) -> str:
@@ -209,6 +222,8 @@ def prefab_from_mime(payload: str) -> Optional[BobPrefab]:
         return None
     kind, label, source = parts[0], parts[1], parts[2]
     frame = parts[3] if len(parts) > 3 and parts[3] else None
+    if kind == EMPTY_PREFAB_KIND:
+        return empty_prefab()
     if kind not in {"bob", "atlas", "anim"} or not label or not source:
         return None
     return BobPrefab(

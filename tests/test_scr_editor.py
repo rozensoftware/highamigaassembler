@@ -321,6 +321,9 @@ def test_stock_makefile_exports_asset_screens():
     assert "SCREEN_BOB_ANIM_OBJ" in makefile
     assert "bob_animation.o" in makefile
     assert "(BOB|ANIM)" in makefile
+    assert "empty_manager" in makefile
+    assert "EMPTY_MANAGER" in makefile
+    assert "EMPTY" in makefile
     assert "ANIM_DOCS" in makefile
     assert "$(BUILD_DIR)/%.o: $(LIB_DIR)/%.s rozgefac.mk" in makefile
     screen_main = (ROOT / "rozgefac" / "templates" / "screen_main.has.template").read_text(
@@ -569,8 +572,9 @@ def test_bob_browser_lists_linked_prefabs(qapp, tmp_path: Path):
         panel = dock.widget()
         assert isinstance(panel, BobBrowserPanel)
         panel.refresh()
-        assert panel._list.count() == 1
-        assert panel._list.item(0).text() == "hero"
+        assert panel._list.count() == 2
+        assert panel._list.item(0).text() == "Empty"
+        assert panel._list.item(1).text() == "hero"
         assert core.services.has("screen_edit")
     finally:
         window.close()
@@ -739,7 +743,8 @@ def test_atlas_frame_checks_update_bob_list_and_import(qapp, tmp_path: Path):
         assert isinstance(props, PropertiesPanel)
         assert isinstance(bob, BobBrowserPanel)
         assert isinstance(project, ProjectPanel)
-        assert bob._list.count() == 2
+        assert bob._list.count() == 3
+        assert bob._list.item(0).text() == "Empty"
         assert _checked_atlas_frames(props) == ["frame_0.png", "frame_1.png"]
         assert _atlas_checklist(props).isEnabled()
 
@@ -747,14 +752,15 @@ def test_atlas_frame_checks_update_bob_list_and_import(qapp, tmp_path: Path):
         qapp.processEvents()
         has_text = (tmp_path / "rozgefac_assets.has").read_text(encoding="utf-8")
         assert "sprites=frame_0.png" in has_text
-        assert bob._list.count() == 1
-        assert bob._list.item(0).text() == "walk/frame_0.png"
+        assert bob._list.count() == 2
+        assert bob._list.item(0).text() == "Empty"
+        assert bob._list.item(1).text() == "walk/frame_0.png"
 
         _set_atlas_frame_checked(props, "frame_1.png", True)
         qapp.processEvents()
         has_text = (tmp_path / "rozgefac_assets.has").read_text(encoding="utf-8")
         assert "sprites=" not in has_text
-        assert bob._list.count() == 2
+        assert bob._list.count() == 3
 
         (tmp_path / "rozgefac_assets.has").write_text(
             '#import atlas "assets/walk.xml" as walk planes=5 sprites=frame_1.png;\n',
@@ -762,8 +768,9 @@ def test_atlas_frame_checks_update_bob_list_and_import(qapp, tmp_path: Path):
         )
         project._refresh_project()
         assert _checked_atlas_frames(props) == ["frame_1.png"]
-        assert bob._list.count() == 1
-        assert bob._list.item(0).text() == "walk/frame_1.png"
+        assert bob._list.count() == 2
+        assert bob._list.item(0).text() == "Empty"
+        assert bob._list.item(1).text() == "walk/frame_1.png"
     finally:
         window.close()
 
@@ -820,7 +827,9 @@ def test_atlas_checkbox_click_does_not_crash(qapp, tmp_path: Path):
         QTest.qWait(50)
         has_text = (tmp_path / "rozgefac_assets.has").read_text(encoding="utf-8")
         assert "sprites=frame_0.png" in has_text
-        assert bob._list.count() == 1
+        assert bob._list.count() == 2
+        assert bob._list.item(0).text() == "Empty"
+        assert bob._list.item(1).text() == "walk/frame_0.png"
         assert _checked_atlas_frames(props) == ["frame_0.png"]
     finally:
         window.close()
@@ -913,8 +922,9 @@ def test_atlas_slash_frame_names_filter_bob_list(qapp, tmp_path: Path):
         has_text = (tmp_path / "rozgefac_assets.has").read_text(encoding="utf-8")
         assert "sprites=assets/fish" in has_text
         assert [item.frame for item in list_bob_prefabs(tmp_path)] == ["assets/fish"]
-        assert bob._list.count() == 1
-        assert bob._list.item(0).text() == "pack/assets/fish"
+        assert bob._list.count() == 2
+        assert bob._list.item(0).text() == "Empty"
+        assert bob._list.item(1).text() == "pack/assets/fish"
 
         core.services.get("selection").notify_project_changed()
         assert _checked_atlas_frames(props) == ["assets/fish"]
@@ -1202,5 +1212,114 @@ def test_shared_palette_preview_includes_bob_and_tile_colors(qapp, tmp_path: Pat
         assert 0xF00 in words
         assert any((word & 0x0F0) >= 0x0A0 for word in words)
         assert "shared game palette" in editor._bob_warning.text()
+    finally:
+        window.close()
+
+
+def test_empty_prefab_is_always_first_in_bobs_dock(qapp, tmp_path: Path):
+    from PySide6.QtWidgets import QDockWidget
+
+    from rozgefac.app import AppCore
+    from rozgefac.plugins.builtin_bob_browser.panel import BobBrowserPanel
+    from rozgefac.services.bob_prefabs import empty_prefab, list_bob_prefabs, prefab_from_mime
+
+    core = AppCore()
+    window = core.bootstrap(qapp)
+    try:
+        core.open_project_dir(tmp_path)
+        dock = window.findChild(QDockWidget, "bob_browser")
+        assert dock is not None
+        panel = dock.widget()
+        assert isinstance(panel, BobBrowserPanel)
+        panel.refresh()
+        assert panel._list.count() == 1
+        assert panel._list.item(0).text() == "Empty"
+        assert list_bob_prefabs(tmp_path) == []
+        decoded = prefab_from_mime("empty|empty||")
+        assert decoded is not None
+        assert decoded.kind == "empty"
+        assert empty_prefab().display_name == "Empty"
+    finally:
+        window.close()
+
+
+def test_place_move_scale_empty_writes_format3(qapp, tmp_path: Path):
+    from rozgefac.app import AppCore
+    from rozgefac.plugins.builtin_scr_editor.editor import ScrEditor
+    from rozgefac.services.bob_prefabs import empty_prefab
+    from rozgefac.ui.empty_properties_dialog import EmptyPropertiesDialog
+
+    scr = tmp_path / "room.scr"
+    scr.write_text(
+        "SCREEN room\nFORMAT 1\nMODE 320x256x32\nBACKGROUND COLOR 4\n",
+        encoding="utf-8",
+    )
+
+    core = AppCore()
+    window = core.bootstrap(qapp)
+    try:
+        core.open_project_dir(tmp_path)
+        window.open_document(str(scr))
+        editor = window._tabs.currentWidget()
+        assert isinstance(editor, ScrEditor)
+        placed = editor.place_prefab(empty_prefab(), 40, 50)
+        assert placed is not None
+        assert placed.name == "empty"
+        assert placed.width == 32
+        assert editor.selection_text() == "Selected: Empty empty"
+        editor._on_canvas_pressed(48, 58)
+        editor._on_canvas_moved(70, 80)
+        editor._on_canvas_released(70, 80)
+        assert editor._empties[0].x == 62
+        assert editor._empties[0].y == 72
+        editor._selected_empty = "empty"
+        editor._on_canvas_pressed(62 + 31, 72 + 31)
+        editor._on_canvas_moved(62 + 47, 72 + 39)
+        editor._on_canvas_released(62 + 47, 72 + 39)
+        assert editor._empties[0].width == 48
+        assert editor._empties[0].height == 40
+        dialog = EmptyPropertiesDialog(editor._empties[0], editor, taken_names=["empty"])
+        dialog._name.setText("door")
+        dialog._active.setChecked(False)
+        dialog._w.setValue(48)
+        dialog._h.setValue(40)
+        values = dialog.values()
+        editor._empties[0].name = values["name"]
+        editor._empties[0].active = values["active"]
+        editor._empties[0].width = values["width"]
+        editor._empties[0].height = values["height"]
+        editor._selected_empty = "door"
+        assert editor.save()
+        doc = load_scr(scr)
+        assert doc.format_version == 3
+        assert doc.empty_instances[0].name == "door"
+        assert doc.empty_instances[0].active is False
+        assert doc.empty_instances[0].width == 48
+        assert doc.empty_instances[0].height == 40
+        assert doc.empty_instances[0].x == 62
+        assert doc.empty_instances[0].y == 72
+    finally:
+        window.close()
+
+
+def test_animation_editor_rejects_empty_prefab(qapp, tmp_path: Path):
+    from rozgefac.app import AppCore
+    from rozgefac.plugins.builtin_anim_editor.editor import AnimEditor
+    from rozgefac.services.bob_prefabs import empty_prefab
+
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    anim = assets / "walk.anim"
+    anim.write_text("ANIM walk\nDELAY 4\nTYPE loop\n", encoding="utf-8")
+
+    core = AppCore()
+    window = core.bootstrap(qapp)
+    try:
+        core.open_project_dir(tmp_path)
+        window.open_document(str(anim))
+        editor = window._tabs.currentWidget()
+        assert isinstance(editor, AnimEditor)
+        assert editor.add_prefab_frame(empty_prefab()) is None
+        assert editor.frames() == []
     finally:
         window.close()

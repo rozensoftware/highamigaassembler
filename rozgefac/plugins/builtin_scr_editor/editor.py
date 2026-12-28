@@ -41,7 +41,13 @@ from PySide6.QtWidgets import (
 )
 
 from rozgefac.core.plugin_api import HostAPI
-from rozgefac.services.bob_prefabs import BOB_MIME, BobPrefab, list_bob_prefabs, prefab_from_mime
+from rozgefac.services.bob_prefabs import (
+    BOB_MIME,
+    BobPrefab,
+    empty_prefab,
+    list_bob_prefabs,
+    prefab_from_mime,
+)
 from rozgefac.services.project_screen_mode import (
     MODE_HIRES,
     MODE_LORES,
@@ -49,6 +55,7 @@ from rozgefac.services.project_screen_mode import (
     resolve_project_screen_mode,
 )
 from rozgefac.ui.bob_properties_dialog import BobPropertiesDialog
+from rozgefac.ui.empty_properties_dialog import EmptyPropertiesDialog
 
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 PAL_TICK_MS = 20
@@ -167,6 +174,21 @@ class PlacedBob:
     kind: str = "bob"
 
 
+EMPTY_DEFAULT_SIZE = 32
+EMPTY_HANDLE = 3
+EMPTY_HANDLES = ("nw", "n", "ne", "e", "se", "s", "sw", "w")
+
+
+@dataclass
+class PlacedEmpty:
+    name: str
+    x: int = 0
+    y: int = 0
+    width: int = EMPTY_DEFAULT_SIZE
+    height: int = EMPTY_DEFAULT_SIZE
+    active: bool = True
+
+
 @dataclass
 class _AnimPlayback:
     """Canvas playback for one placed clip. Not stored in the `.scr`."""
@@ -203,7 +225,7 @@ class ScreenCanvas(QWidget):
         self._height = 256
         self._image = QImage(self._width, self._height, QImage.Format.Format_RGB32)
         self._image.fill(QColor(0, 0, 0))
-        self._overlays: list[tuple[QRect, bool, bool]] = []
+        self._overlays: list[tuple[QRect, bool, bool, bool, bool]] = []
         self.setMouseTracking(True)
         self.setAcceptDrops(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -222,8 +244,8 @@ class ScreenCanvas(QWidget):
         self._image = image.convertToFormat(QImage.Format.Format_RGB32)
         self.update()
 
-    def set_overlays(self, overlays: list[tuple[QRect, bool, bool]]) -> None:
-        """Each overlay is (playfield rect, selected, invisible)."""
+    def set_overlays(self, overlays: list[tuple[QRect, bool, bool, bool, bool]]) -> None:
+        """Each overlay is (playfield rect, selected, dashed, stroke, handles)."""
         self._overlays = overlays
         self.update()
 
@@ -237,19 +259,41 @@ class ScreenCanvas(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
         painter.drawImage(self.rect(), self._image)
-        for rect, selected, invisible in self._overlays:
+        for rect, selected, dashed, stroke, handles in self._overlays:
             mapped = QRect(
                 rect.x() * self._scale,
                 rect.y() * self._scale,
                 max(1, rect.width() * self._scale),
                 max(1, rect.height() * self._scale),
             )
-            if invisible:
+            if stroke:
+                color = QColor(255, 160, 60) if dashed else QColor(80, 220, 140)
+                style = Qt.PenStyle.DashLine if dashed else Qt.PenStyle.SolidLine
+                painter.setPen(QPen(color, 2 if selected else 1, style))
+                painter.drawRect(mapped)
+            elif dashed:
                 painter.setPen(QPen(QColor(255, 220, 80), 1, Qt.PenStyle.DashLine))
                 painter.drawRect(mapped)
             if selected:
                 painter.setPen(QPen(QColor(80, 200, 255), 2, Qt.PenStyle.SolidLine))
                 painter.drawRect(mapped)
+            if handles:
+                painter.setPen(QPen(QColor(80, 200, 255), 1, Qt.PenStyle.SolidLine))
+                painter.setBrush(QColor(80, 200, 255))
+                size = max(4, EMPTY_HANDLE * self._scale)
+                half = size // 2
+                for hx, hy in (
+                    (mapped.left(), mapped.top()),
+                    (mapped.center().x(), mapped.top()),
+                    (mapped.right(), mapped.top()),
+                    (mapped.right(), mapped.center().y()),
+                    (mapped.right(), mapped.bottom()),
+                    (mapped.center().x(), mapped.bottom()),
+                    (mapped.left(), mapped.bottom()),
+                    (mapped.left(), mapped.center().y()),
+                ):
+                    painter.drawRect(hx - half, hy - half, size, size)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.end()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
@@ -353,8 +397,14 @@ class ScrEditor(QWidget):
         self._tile_choice: Optional[object] = None  # None, "erase", or map cell
         self._double_buffer = True
         self._bobs: list[PlacedBob] = []
+        self._empties: list[PlacedEmpty] = []
         self._selected_bob: Optional[str] = None
+        self._selected_empty: Optional[str] = None
         self._drag_bob: Optional[str] = None
+        self._drag_empty: Optional[str] = None
+        self._resize_empty: Optional[str] = None
+        self._resize_handle: Optional[str] = None
+        self._resize_origin: Optional[tuple[int, int, int, int]] = None
         self._drag_offset = QPoint(0, 0)
         self._press_pos: Optional[QPoint] = None
         self._maze_painting = False
@@ -454,7 +504,7 @@ class ScrEditor(QWidget):
         self._canvas.pointer_released.connect(self._on_canvas_released)
         self._canvas.context_requested.connect(self._on_canvas_context)
         self._canvas.prefab_dropped.connect(self._on_prefab_dropped)
-        self._canvas.delete_requested.connect(self.delete_selected_bob)
+        self._canvas.delete_requested.connect(self.delete_selected_object)
         self._canvas.clear_selection_requested.connect(self.clear_selection)
         scroll.setWidget(self._canvas)
         root.addWidget(scroll, 1)
@@ -573,6 +623,7 @@ class ScrEditor(QWidget):
         self._double_buffer = bool(getattr(doc, "double_buffer", True))
         self._double_buf.setChecked(self._double_buffer)
         self._bobs = []
+        self._empties = []
         self._anim_clips.clear()
         for instance in getattr(doc, "bob_instances", ()):
             placed = PlacedBob(
@@ -609,7 +660,19 @@ class ScrEditor(QWidget):
             )
             self._hydrate_bob(placed)
             self._bobs.append(placed)
+        for instance in getattr(doc, "empty_instances", ()):
+            self._empties.append(
+                PlacedEmpty(
+                    name=instance.name,
+                    x=instance.x,
+                    y=instance.y,
+                    width=instance.width,
+                    height=instance.height,
+                    active=instance.active,
+                )
+            )
         self._selected_bob = None
+        self._selected_empty = None
         self._tile_choice = None
         self._erase = False
         self._reload_images()
@@ -1023,7 +1086,7 @@ class ScrEditor(QWidget):
         bg_kind = str(self._bg_kind.currentData())
         tiles = self._has_tileset()
         double_buffer = self._double_buf.isChecked()
-        format3 = bool(self._bobs) or not double_buffer
+        format3 = bool(self._bobs) or bool(self._empties) or not double_buffer
         if format3:
             fmt = 3
         elif tiles:
@@ -1048,6 +1111,8 @@ class ScrEditor(QWidget):
                     lines.append(self._scr.format_anim_line(self._anim_to_instance(bob)))
                 else:
                     lines.append(self._scr.format_bob_line(self._bob_to_instance(bob)))
+            for empty in self._empties:
+                lines.append(self._scr.format_empty_line(self._empty_to_instance(empty)))
         if tiles:
             self._ensure_map()
             lines.append(f'TILESET "{self._tileset_path.text().strip()}"')
@@ -1170,6 +1235,7 @@ class ScrEditor(QWidget):
     def clear_selection(self) -> None:
         """Leave no tile, placed object, or armed prefab selected."""
         self._selected_bob = None
+        self._selected_empty = None
         self._tile_choice = None
         self._erase = False
         self._clear_palette_selection()
@@ -1193,7 +1259,7 @@ class ScrEditor(QWidget):
 
     def _restore_tile_choice(self) -> None:
         choice = self._tile_choice
-        if self._selected_bob or self._armed_prefab() is not None:
+        if self._selected_bob or self._selected_empty or self._armed_prefab() is not None:
             self._tile_choice = None
             self._erase = False
             self._clear_palette_selection()
@@ -1217,6 +1283,7 @@ class ScrEditor(QWidget):
 
     def _select_tile(self, cell: int) -> None:
         self._selected_bob = None
+        self._selected_empty = None
         self._erase = False
         self._selected_cell = cell
         self._tile_choice = cell
@@ -1227,6 +1294,7 @@ class ScrEditor(QWidget):
 
     def _select_erase(self) -> None:
         self._selected_bob = None
+        self._selected_empty = None
         self._erase = True
         self._tile_choice = "erase"
         self._clear_palette_selection()
@@ -1243,6 +1311,7 @@ class ScrEditor(QWidget):
     def _on_prefab_armed(self, prefab) -> None:
         if prefab is not None:
             self._selected_bob = None
+            self._selected_empty = None
             self._tile_choice = None
             self._erase = False
             self._clear_palette_selection()
@@ -1253,6 +1322,8 @@ class ScrEditor(QWidget):
         armed = self._armed_prefab()
         if armed is not None:
             text = f"Selected: place {armed.display_name}"
+        elif self._selected_empty:
+            text = f"Selected: Empty {self._selected_empty}"
         elif self._selected_bob:
             bob = self._bob_by_name(self._selected_bob)
             kind = "animation" if bob is not None and bob.kind == "anim" else "BOB"
@@ -1292,7 +1363,12 @@ class ScrEditor(QWidget):
     def bob_instances(self) -> list[PlacedBob]:
         return list(self._bobs)
 
-    def place_prefab(self, prefab: BobPrefab, x: int, y: int) -> Optional[PlacedBob]:
+    def empty_instances(self) -> list[PlacedEmpty]:
+        return list(self._empties)
+
+    def place_prefab(self, prefab: BobPrefab, x: int, y: int):
+        if prefab.kind == "empty":
+            return self.place_empty(x, y)
         names = [bob.name for bob in self._bobs]
         placed = PlacedBob(
             name=self._scr.unique_bob_name(prefab.label, names),
@@ -1307,6 +1383,35 @@ class ScrEditor(QWidget):
         placed.x, placed.y = self._clamp_bob(placed, x, y)
         self._bobs.append(placed)
         self._selected_bob = placed.name
+        self._selected_empty = None
+        self._tile_choice = None
+        self._erase = False
+        self._clear_palette_selection()
+        self._rebuild_preview()
+        self._set_dirty(True)
+        return placed
+
+    def place_empty(self, x: int, y: int) -> Optional[PlacedEmpty]:
+        if len(self._empties) >= self._scr.EMPTY_MGR_MAX:
+            self._error.setText(
+                f"EMPTY records are capped at {self._scr.EMPTY_MGR_MAX} per screen."
+            )
+            return None
+        names = [item.name for item in self._empties]
+        placed = PlacedEmpty(
+            name=self._scr.unique_bob_name("empty", names),
+            x=x,
+            y=y,
+            width=EMPTY_DEFAULT_SIZE,
+            height=EMPTY_DEFAULT_SIZE,
+            active=True,
+        )
+        placed.x, placed.y, placed.width, placed.height = self._clamp_empty(
+            placed.x, placed.y, placed.width, placed.height
+        )
+        self._empties.append(placed)
+        self._selected_empty = placed.name
+        self._selected_bob = None
         self._tile_choice = None
         self._erase = False
         self._clear_palette_selection()
@@ -1315,6 +1420,16 @@ class ScrEditor(QWidget):
         return placed
 
     def delete_selected_bob(self) -> None:
+        self.delete_selected_object()
+
+    def delete_selected_object(self) -> None:
+        if self._selected_empty:
+            self._empties = [item for item in self._empties if item.name != self._selected_empty]
+            self._selected_empty = None
+            self._rebuild_preview()
+            self._set_dirty(True)
+            self._refresh_selection_label()
+            return
         if not self._selected_bob:
             return
         self._bobs = [bob for bob in self._bobs if bob.name != self._selected_bob]
@@ -1330,12 +1445,15 @@ class ScrEditor(QWidget):
     def show_placed_object_actions(
         self, name: str, global_pos: Optional[QPoint] = None
     ) -> None:
-        """Right-click hook for a placed BOB or animation.
+        """Right-click hook for a placed BOB, animation, or Empty.
 
         Opens the properties dialog. A later floating menu can use
         ``global_pos`` and offer more actions beside Properties.
         """
         del global_pos
+        if self._empty_by_name(name) is not None:
+            self.open_empty_properties(name)
+            return
         self.open_bob_properties(name)
 
     def open_bob_properties(self, name: Optional[str] = None) -> None:
@@ -1367,15 +1485,58 @@ class ScrEditor(QWidget):
         self._rebuild_preview()
         self._set_dirty(True)
 
+    def open_empty_properties(self, name: Optional[str] = None) -> None:
+        target = name or self._selected_empty
+        empty = self._empty_by_name(target) if target else None
+        if empty is None:
+            return
+        taken = [item.name for item in self._empties]
+        dialog = EmptyPropertiesDialog(
+            empty,
+            self,
+            taken_names=taken,
+            max_x=max(0, self._canvas._width - 1),
+            max_y=max(0, self._canvas._height - 1),
+            max_w=self._canvas._width,
+            max_h=self._canvas._height,
+        )
+        if dialog.exec() != EmptyPropertiesDialog.DialogCode.Accepted:
+            return
+        if dialog.deleted:
+            self._selected_empty = empty.name
+            self.delete_selected_object()
+            return
+        values = dialog.values()
+        empty.name = values["name"]
+        empty.active = values["active"]
+        empty.x, empty.y, empty.width, empty.height = self._clamp_empty(
+            values["x"], values["y"], values["width"], values["height"]
+        )
+        self._selected_empty = empty.name
+        self._rebuild_preview()
+        self._set_dirty(True)
+
     def _on_prefab_dropped(self, prefab, x: int, y: int) -> None:
         resolved = self._resolve_dropped_prefab(prefab)
         if resolved is None:
-            self._error.setText("Dropped prefab is not a linked bob, atlas frame, or animation.")
+            self._error.setText(
+                "Dropped prefab is not Empty, a linked bob, atlas frame, or animation."
+            )
             return
         self.place_prefab(resolved, x, y)
 
     def _select_placed(self, bob: PlacedBob) -> None:
         self._selected_bob = bob.name
+        self._selected_empty = None
+        self._tile_choice = None
+        self._erase = False
+        self._clear_palette_selection()
+        self._sync_overlays()
+        self._refresh_selection_label()
+
+    def _select_empty(self, empty: PlacedEmpty) -> None:
+        self._selected_empty = empty.name
+        self._selected_bob = None
         self._tile_choice = None
         self._erase = False
         self._clear_palette_selection()
@@ -1390,28 +1551,79 @@ class ScrEditor(QWidget):
             if self._screen_edit is not None:
                 self._screen_edit.arm_prefab(None)
             return
+        selected_empty = self._empty_by_name(self._selected_empty)
+        if selected_empty is not None:
+            handle = self._hit_empty_handle(selected_empty, x, y)
+            if handle is not None:
+                self._resize_empty = selected_empty.name
+                self._resize_handle = handle
+                self._resize_origin = (
+                    selected_empty.x,
+                    selected_empty.y,
+                    selected_empty.width,
+                    selected_empty.height,
+                )
+                self._drag_empty = None
+                self._drag_bob = None
+                self._maze_painting = False
+                return
+        empty_hit = self._hit_empty(x, y)
+        if empty_hit is not None:
+            self._select_empty(empty_hit)
+            self._drag_empty = empty_hit.name
+            self._drag_bob = None
+            self._resize_empty = None
+            self._drag_offset = QPoint(x - empty_hit.x, y - empty_hit.y)
+            self._maze_painting = False
+            return
         hit = self._hit_bob(x, y)
         if hit is not None:
             self._select_placed(hit)
             self._drag_bob = hit.name
+            self._drag_empty = None
             vx, vy = self._bob_visual(hit)
             self._drag_offset = QPoint(x - vx, y - vy)
             self._maze_painting = False
             return
         self._drag_bob = None
+        self._drag_empty = None
+        self._resize_empty = None
         if self._tile_choice is not None:
             self._selected_bob = None
+            self._selected_empty = None
             self._maze_painting = True
             self._paint_at(x, y)
             self._sync_overlays()
             self._refresh_selection_label()
             return
         self._selected_bob = None
+        self._selected_empty = None
         self._maze_painting = False
         self._sync_overlays()
         self._refresh_selection_label()
 
     def _on_canvas_moved(self, x: int, y: int) -> None:
+        if self._resize_empty and self._resize_handle and self._resize_origin:
+            empty = self._empty_by_name(self._resize_empty)
+            if empty is None:
+                return
+            self._apply_empty_resize(empty, x, y)
+            return
+        if self._drag_empty:
+            empty = self._empty_by_name(self._drag_empty)
+            if empty is None:
+                return
+            nx, ny, nw, nh = self._clamp_empty(
+                x - self._drag_offset.x(),
+                y - self._drag_offset.y(),
+                empty.width,
+                empty.height,
+            )
+            if nx != empty.x or ny != empty.y:
+                empty.x, empty.y = nx, ny
+                self._rebuild_preview()
+                self._set_dirty(True)
+            return
         if self._drag_bob:
             bob = self._bob_by_name(self._drag_bob)
             if bob is None:
@@ -1432,10 +1644,19 @@ class ScrEditor(QWidget):
 
     def _on_canvas_released(self, x: int, y: int) -> None:
         self._drag_bob = None
+        self._drag_empty = None
+        self._resize_empty = None
+        self._resize_handle = None
+        self._resize_origin = None
         self._maze_painting = False
         self._press_pos = None
 
     def _on_canvas_context(self, x: int, y: int, global_pos: QPoint) -> None:
+        empty_hit = self._hit_empty(x, y)
+        if empty_hit is not None:
+            self._select_empty(empty_hit)
+            self.show_placed_object_actions(empty_hit.name, global_pos)
+            return
         hit = self._hit_bob(x, y)
         if hit is None:
             return
@@ -1449,6 +1670,67 @@ class ScrEditor(QWidget):
             if bob.name == name:
                 return bob
         return None
+
+    def _empty_by_name(self, name: Optional[str]) -> Optional[PlacedEmpty]:
+        if not name:
+            return None
+        for empty in self._empties:
+            if empty.name == name:
+                return empty
+        return None
+
+    def _hit_empty(self, x: int, y: int) -> Optional[PlacedEmpty]:
+        for empty in reversed(self._empties):
+            if empty.x <= x < empty.x + empty.width and empty.y <= y < empty.y + empty.height:
+                return empty
+        return None
+
+    def _hit_empty_handle(self, empty: PlacedEmpty, x: int, y: int) -> Optional[str]:
+        points = {
+            "nw": (empty.x, empty.y),
+            "n": (empty.x + empty.width // 2, empty.y),
+            "ne": (empty.x + empty.width - 1, empty.y),
+            "e": (empty.x + empty.width - 1, empty.y + empty.height // 2),
+            "se": (empty.x + empty.width - 1, empty.y + empty.height - 1),
+            "s": (empty.x + empty.width // 2, empty.y + empty.height - 1),
+            "sw": (empty.x, empty.y + empty.height - 1),
+            "w": (empty.x, empty.y + empty.height // 2),
+        }
+        for name, (hx, hy) in points.items():
+            if abs(x - hx) <= EMPTY_HANDLE and abs(y - hy) <= EMPTY_HANDLE:
+                return name
+        return None
+
+    def _clamp_empty(self, x: int, y: int, width: int, height: int) -> tuple[int, int, int, int]:
+        width = max(1, min(int(width), self._canvas._width))
+        height = max(1, min(int(height), self._canvas._height))
+        x = max(0, min(int(x), self._canvas._width - width))
+        y = max(0, min(int(y), self._canvas._height - height))
+        return x, y, width, height
+
+    def _apply_empty_resize(self, empty: PlacedEmpty, x: int, y: int) -> None:
+        if self._resize_origin is None or self._resize_handle is None:
+            return
+        ox, oy, ow, oh = self._resize_origin
+        right = ox + ow
+        bottom = oy + oh
+        handle = self._resize_handle
+        nx, ny, nw, nh = ox, oy, ow, oh
+        if "w" in handle:
+            nx = min(x, right - 1)
+            nw = right - nx
+        if "e" in handle:
+            nw = max(1, x - ox + 1)
+        if "n" in handle:
+            ny = min(y, bottom - 1)
+            nh = bottom - ny
+        if "s" in handle:
+            nh = max(1, y - oy + 1)
+        nx, ny, nw, nh = self._clamp_empty(nx, ny, nw, nh)
+        if (nx, ny, nw, nh) != (empty.x, empty.y, empty.width, empty.height):
+            empty.x, empty.y, empty.width, empty.height = nx, ny, nw, nh
+            self._rebuild_preview()
+            self._set_dirty(True)
 
     def _bob_spot(self, bob: PlacedBob) -> tuple[int, int]:
         return self._scr.resolve_spot(
@@ -1502,7 +1784,13 @@ class ScrEditor(QWidget):
         for bob in self._bobs:
             vx, vy = self._bob_visual(bob)
             rect = QRect(vx, vy, bob.width, bob.height)
-            overlays.append((rect, bob.name == self._selected_bob, not bob.visible))
+            overlays.append(
+                (rect, bob.name == self._selected_bob, not bob.visible, False, False)
+            )
+        for empty in self._empties:
+            rect = QRect(empty.x, empty.y, empty.width, empty.height)
+            selected = empty.name == self._selected_empty
+            overlays.append((rect, selected, not empty.active, True, selected))
         self._canvas.set_overlays(overlays)
 
     def _hydrate_bob(self, bob: PlacedBob, *, restart_anim: bool = True) -> None:
@@ -1745,6 +2033,8 @@ class ScrEditor(QWidget):
         return None
 
     def _resolve_dropped_prefab(self, prefab: BobPrefab) -> Optional[BobPrefab]:
+        if prefab.kind == "empty":
+            return empty_prefab()
         for item in list_bob_prefabs(self._project_root()):
             if item.label == prefab.label and item.source_path == prefab.source_path:
                 return item
@@ -1786,6 +2076,16 @@ class ScrEditor(QWidget):
             spot_kind=kind,
             spot_x=spot_x,
             spot_y=spot_y,
+        )
+
+    def _empty_to_instance(self, empty: PlacedEmpty):
+        return self._scr.EmptyInstance(
+            name=empty.name,
+            x=empty.x,
+            y=empty.y,
+            width=empty.width,
+            height=empty.height,
+            active=empty.active,
         )
 
     def _bob_to_instance(self, bob: PlacedBob):
