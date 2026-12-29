@@ -70,7 +70,7 @@ If a feature cannot preserve predictable assembly behavior, it belongs in toolin
 
 [RozGEfAC](rozgefac/README.md) is the integrated desktop environment for HAS
 developers. It brings HAS and assembly editing, project and asset management,
-the Screen editor with a locked project screen mode, PNG or TexturePacker XML tilesets, a shared game palette for BOBs and tiles, BOB, animation, and Empty placement, Spot origins, and canvas playback of placed clips, the Animation editor,
+the Screen editor with a locked project screen mode, packed PNG or TexturePacker XML tilesets, a shared game palette for BOBs and tiles, BOB, animation, and Empty placement, Spot origins, and canvas playback of placed clips, the Animation editor,
 Project Properties for linked libraries,
 build output, and CPU debugging together in one plugin-hosted IDE. On Linux it
 can also build and launch projects in FS-UAE or WinUAE. The compiler remains

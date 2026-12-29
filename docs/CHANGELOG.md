@@ -38,6 +38,9 @@ All notable changes to the HAS (High Assembler) project will be documented in th
 
 ### Changed
 
+- **Screen editor packed tileset**: the tile picker draws the PNG/IFF grid or
+  TexturePacker companion sheet with no gaps between tiles, matching the
+  source image layout so connected tile art stays readable.
 - **RozGEfAC project screen mode**: New Project locks one playfield,
   `320x256x32` or `640x256x16`. `rozgefac.mk` then defines the unused
   `graphics.s` buffers, including HAM6 and dual playfield. The Screen editor

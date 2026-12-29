@@ -1167,6 +1167,92 @@ def test_xml_tileset_paints_frames_in_xml_order(qapp, tmp_path: Path):
         window.close()
 
 
+def test_tileset_picker_is_packed_sheet(qapp, tmp_path: Path):
+    from PIL import Image
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtGui import QColor
+    from PySide6.QtTest import QTest
+
+    from rozgefac.app import AppCore
+    from rozgefac.plugins.builtin_scr_editor.editor import ScrEditor
+
+    sheet = Image.new("RGBA", (32, 16), (220, 30, 30, 255))
+    sheet.paste(Image.new("RGBA", (16, 16), (20, 40, 210, 255)), (16, 0))
+    sheet.save(tmp_path / "tiles.png")
+    cols = 20
+    rows = [" ".join("0" for _ in range(cols)) for _ in range(16)]
+    dest = tmp_path / "maze.scr"
+    dest.write_text(
+        "SCREEN maze\nFORMAT 2\nMODE 320x256x32\nBACKGROUND COLOR 0\n"
+        'TILESET "tiles.png"\nTILE 16\nMAP\n' + "\n".join(rows) + "\n",
+        encoding="utf-8",
+    )
+
+    core = AppCore()
+    window = core.bootstrap(qapp)
+    try:
+        window.open_document(str(dest))
+        editor = window._tabs.currentWidget()
+        assert isinstance(editor, ScrEditor)
+        window.show()
+        editor.show()
+        qapp.processEvents()
+        palette = editor._palette
+        assert palette.count() == 2
+        assert palette.scale() == 2
+        assert palette.width() == 64
+        assert palette.height() == 32
+        first = palette.tile_rect(0)
+        second = palette.tile_rect(1)
+        assert first.right() + 1 == second.left()
+        grabbed = palette.grab().toImage()
+        left = QColor(grabbed.pixel(first.right(), first.center().y()))
+        right = QColor(grabbed.pixel(second.left(), second.center().y()))
+        assert left.red() > left.blue()
+        assert right.blue() > right.red()
+        click = QPoint(second.center())
+        QTest.mouseClick(
+            palette,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+            click,
+        )
+        assert editor.selection_text() == "Selected: tile 2"
+        assert palette.currentRow() == 1
+    finally:
+        window.close()
+
+
+def test_xml_tileset_picker_uses_companion_sheet(qapp, tmp_path: Path):
+    from rozgefac.app import AppCore
+    from rozgefac.plugins.builtin_scr_editor.editor import ScrEditor
+
+    _write_xml_tiles(tmp_path)
+    cols = 20
+    rows = [" ".join("0" for _ in range(cols)) for _ in range(16)]
+    dest = tmp_path / "maze.scr"
+    dest.write_text(
+        "SCREEN maze\nFORMAT 2\nMODE 320x256x32\nBACKGROUND COLOR 0\n"
+        'TILESET "tiles.xml"\nTILE 16\nMAP\n' + "\n".join(rows) + "\n",
+        encoding="utf-8",
+    )
+
+    core = AppCore()
+    window = core.bootstrap(qapp)
+    try:
+        window.open_document(str(dest))
+        editor = window._tabs.currentWidget()
+        assert isinstance(editor, ScrEditor)
+        assert editor._palette.count() == 2
+        assert editor._palette.width() == 64
+        assert editor._palette.height() == 32
+        first = editor._palette.tile_rect(0)
+        second = editor._palette.tile_rect(1)
+        assert first.right() + 1 == second.left()
+    finally:
+        window.close()
+
+
 def test_shared_palette_preview_includes_bob_and_tile_colors(qapp, tmp_path: Path):
     from PIL import Image
 

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QContextMenuEvent,
@@ -31,8 +31,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -41,6 +39,7 @@ from PySide6.QtWidgets import (
 )
 
 from rozgefac.core.plugin_api import HostAPI
+from rozgefac.services.atlas_xml import list_atlas_sprites, resolve_atlas_companion_png
 from rozgefac.services.bob_prefabs import (
     BOB_MIME,
     BobPrefab,
@@ -59,6 +58,11 @@ from rozgefac.ui.empty_properties_dialog import EmptyPropertiesDialog
 
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 PAL_TICK_MS = 20
+
+
+def sheet_scale_for_tile(tile: int) -> int:
+    """Nearest-neighbor scale so a tile stays about 32 pixels in the picker."""
+    return max(1, 32 // max(int(tile), 1))
 
 
 def screen_name_from_filename(text: str) -> Optional[str]:
@@ -206,6 +210,123 @@ class _AnimPlayback:
 
 def _default_palette(lores: bool) -> tuple[int, ...]:
     return DEFAULT_PALETTE_LORES if lores else DEFAULT_PALETTE_HIRES
+
+
+class TileSheetView(QWidget):
+    """Packed tileset sheet: PNG grid or TexturePacker companion, no icon gaps."""
+
+    currentRowChanged = Signal(int)
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._image = QImage()
+        self._pixmap = QPixmap()
+        self._scale = 1
+        self._rects: list[QRect] = []
+        self._current = -1
+        self.setMinimumSize(1, 1)
+
+    def count(self) -> int:
+        return len(self._rects)
+
+    def currentRow(self) -> int:
+        return self._current
+
+    def scale(self) -> int:
+        return self._scale
+
+    def tile_rect(self, row: int) -> QRect:
+        if row < 0 or row >= len(self._rects):
+            return QRect()
+        src = self._rects[row]
+        return QRect(
+            src.x() * self._scale,
+            src.y() * self._scale,
+            src.width() * self._scale,
+            src.height() * self._scale,
+        )
+
+    def clear(self) -> None:
+        self._image = QImage()
+        self._pixmap = QPixmap()
+        self._rects = []
+        self._scale = 1
+        self.setFixedSize(1, 1)
+        self._set_current(-1)
+        self.update()
+
+    def clearSelection(self) -> None:
+        self.setCurrentRow(-1)
+
+    def setCurrentRow(self, row: int) -> None:
+        if row < 0 or row >= len(self._rects):
+            self._set_current(-1)
+            return
+        self._set_current(row)
+
+    def set_grid(self, image: QImage, tile: int) -> None:
+        tile = max(int(tile), 1)
+        rects: list[QRect] = []
+        if not image.isNull() and image.width() % tile == 0 and image.height() % tile == 0:
+            cols = image.width() // tile
+            rows = image.height() // tile
+            for index in range(cols * rows):
+                rects.append(
+                    QRect((index % cols) * tile, (index // cols) * tile, tile, tile)
+                )
+        self._set_sheet(image, rects, tile)
+
+    def set_sheet(self, image: QImage, rects: list[QRect], tile: int) -> None:
+        self._set_sheet(image, rects, tile)
+
+    def _set_sheet(self, image: QImage, rects: list[QRect], tile: int) -> None:
+        self._image = image if image is not None else QImage()
+        self._rects = list(rects)
+        self._scale = sheet_scale_for_tile(tile)
+        if self._image.isNull() or not self._rects:
+            self._pixmap = QPixmap()
+            self.setFixedSize(1, 1)
+        else:
+            self._pixmap = QPixmap.fromImage(self._image).scaled(
+                self._image.width() * self._scale,
+                self._image.height() * self._scale,
+                Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.FastTransformation,
+            )
+            self.setFixedSize(self._pixmap.size())
+        if self._current >= len(self._rects):
+            self._set_current(-1)
+        self.update()
+
+    def _set_current(self, row: int) -> None:
+        if row == self._current:
+            self.update()
+            return
+        self._current = row
+        self.update()
+        if not self.signalsBlocked():
+            self.currentRowChanged.emit(self._current)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(24, 24, 28))
+        if not self._pixmap.isNull():
+            painter.drawPixmap(0, 0, self._pixmap)
+        if 0 <= self._current < len(self._rects):
+            painter.setPen(QPen(QColor(255, 220, 80), 2))
+            highlight = self.tile_rect(self._current).adjusted(1, 1, -1, -1)
+            painter.drawRect(highlight)
+        painter.end()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() != Qt.MouseButton.LeftButton or self._scale <= 0:
+            return
+        src_x = int(event.position().x()) // self._scale
+        src_y = int(event.position().y()) // self._scale
+        for index, rect in enumerate(self._rects):
+            if rect.contains(src_x, src_y):
+                self.setCurrentRow(index)
+                return
 
 
 class ScreenCanvas(QWidget):
@@ -479,18 +600,24 @@ class ScrEditor(QWidget):
         self._tile_size = QComboBox()
         self._tile_size.addItem("16", 16)
         self._tile_size.addItem("32", 32)
-        self._palette = QListWidget()
-        self._palette.setViewMode(QListWidget.ViewMode.IconMode)
-        self._palette.setIconSize(QSize(32, 32))
-        self._palette.setResizeMode(QListWidget.ResizeMode.Adjust)
-        self._palette.setMaximumHeight(180)
+        self._palette = TileSheetView()
+        self._palette_scroll = QScrollArea()
+        self._palette_scroll.setWidget(self._palette)
+        self._palette_scroll.setWidgetResizable(False)
+        self._palette_scroll.setMaximumHeight(180)
+        self._palette_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        self._palette_scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
         erase_btn = QPushButton("Empty / erase")
         erase_btn.clicked.connect(self._select_erase)
         clear_tiles = QPushButton("Clear tileset")
         clear_tiles.clicked.connect(self._clear_tileset)
         tile_form.addRow("Tileset", tileset_row)
         tile_form.addRow("Tile", self._tile_size)
-        tile_form.addRow(self._palette)
+        tile_form.addRow(self._palette_scroll)
         tile_form.addRow(erase_btn)
         tile_form.addRow(clear_tiles)
         side.addWidget(self._tile_box)
@@ -944,6 +1071,8 @@ class ScrEditor(QWidget):
                         ]
                     self._tile_frames = frames
                     self._slice_tile_frames(frames)
+                    if frames:
+                        self._show_xml_sheet(path, tile, len(frames))
                 else:
                     image = self._load_qimage(path)
                     self._tileset_image = image
@@ -975,9 +1104,10 @@ class ScrEditor(QWidget):
                     32, 32, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.FastTransformation
                 )
                 self._tile_pixmaps.append(pix)
-                item = QListWidgetItem(str(index + 1))
-                item.setIcon(pix)
-                self._palette.addItem(item)
+            display = image
+            if self._shared_palette_name():
+                display = self._remap_preview_image(image, reserve_zero=True)
+            self._palette.set_grid(display, tile)
         finally:
             self._palette.blockSignals(False)
         self._restore_tile_choice()
@@ -992,7 +1122,7 @@ class ScrEditor(QWidget):
                 self._tile_choice = None
                 self._erase = False
                 return
-            for index, frame in enumerate(frames):
+            for _index, frame in enumerate(frames):
                 pix = QPixmap.fromImage(frame).scaled(
                     32,
                     32,
@@ -1000,9 +1130,30 @@ class ScrEditor(QWidget):
                     Qt.TransformationMode.FastTransformation,
                 )
                 self._tile_pixmaps.append(pix)
-                item = QListWidgetItem(str(index + 1))
-                item.setIcon(pix)
-                self._palette.addItem(item)
+        finally:
+            self._palette.blockSignals(False)
+        if not frames:
+            self._restore_tile_choice()
+
+    def _show_xml_sheet(self, xml_path: Path, tile: int, frame_count: int) -> None:
+        companion = resolve_atlas_companion_png(xml_path)
+        if companion is None:
+            self._error.setText(f"Tileset XML {xml_path.name} companion PNG not found")
+            self._palette.clear()
+            self._restore_tile_choice()
+            return
+        sheet = self._load_qimage(companion)
+        if self._shared_palette_name():
+            sheet = self._remap_preview_image(sheet, reserve_zero=True)
+        rects = [
+            QRect(int(sprite["x"]), int(sprite["y"]), int(sprite["w"]), int(sprite["h"]))
+            for sprite in list_atlas_sprites(xml_path)
+        ]
+        if len(rects) != frame_count:
+            rects = rects[:frame_count]
+        self._palette.blockSignals(True)
+        try:
+            self._palette.set_sheet(sheet, rects, tile)
         finally:
             self._palette.blockSignals(False)
         self._restore_tile_choice()

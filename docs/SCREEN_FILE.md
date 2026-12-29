@@ -25,7 +25,10 @@ prefabs.
 RozGEfAC opens `.scr` files in the Screen editor. The project screen mode is
 locked. The editor sets the background, loads a 16 or 32 pixel PNG/IFF grid or
 TexturePacker XML tileset, paints the maze, and places BOBs and animations
-from the **BOBs** dock. When the tileset `#import` uses `palette=game`, the
+from the **BOBs** dock. The tile picker draws that tileset as a packed sheet
+in the source PNG layout, with no gaps between tiles, so connected art stays
+readable. A TexturePacker tileset uses the companion sheet PNG. Click a tile
+to select it. When the tileset `#import` uses `palette=game`, the
 preview quantizes BOB and tile pixels to that shared palette. Placed animations play on the canvas at 50 Hz while
 **Show Animation** is checked. Uncheck it to stop the clips and keep the
 current frame still while editing.
