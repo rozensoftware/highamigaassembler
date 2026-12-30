@@ -46,6 +46,9 @@ def test_save_and_load_project_ide_roundtrip(tmp_path: Path):
         emulator_backend="winuae",
         emulator_kickstart="/roms/kick.rom",
         emulator_amiga_model="A500",
+        emulator_chip_memory_kb=1024,
+        emulator_slow_memory_kb=512,
+        emulator_fast_memory_kb=2048,
         emulator_keyboard_joystick=False,
         emulator_extra_args="-s",
     )
@@ -54,6 +57,9 @@ def test_save_and_load_project_ide_roundtrip(tmp_path: Path):
     data = json.loads(path.read_text(encoding="utf-8"))
     assert data["ide"]["emulator_backend"] == "winuae"
     assert data["ide"]["emulator_amiga_model"] == "A500"
+    assert data["ide"]["emulator_chip_memory_kb"] == 1024
+    assert data["ide"]["emulator_slow_memory_kb"] == 512
+    assert data["ide"]["emulator_fast_memory_kb"] == 2048
     assert "view" not in data
 
     loaded = load_project_ide_state(tmp_path)
@@ -62,6 +68,9 @@ def test_save_and_load_project_ide_roundtrip(tmp_path: Path):
     assert loaded.ide.emulator_backend == "winuae"
     assert loaded.ide.musashi_cpu == "68020"
     assert loaded.ide.build_log_word_wrap is True
+    assert loaded.ide.emulator_chip_memory_kb == 1024
+    assert loaded.ide.emulator_slow_memory_kb == 512
+    assert loaded.ide.emulator_fast_memory_kb == 2048
 
 
 def test_missing_project_ide_file_returns_none(tmp_path: Path):
@@ -85,6 +94,9 @@ def test_partial_ide_mapping_keeps_fallback_emulator_path(tmp_path: Path):
     assert loaded is not None and loaded.ide is not None
     assert loaded.ide.emulator_backend == "winuae"
     assert loaded.ide.emulator_kickstart == "/roms/retail.rom"
+    assert loaded.ide.emulator_chip_memory_kb == 2048
+    assert loaded.ide.emulator_slow_memory_kb == 0
+    assert loaded.ide.emulator_fast_memory_kb == 0
 
 
 def test_view_windows_roundtrip_qsettings(isolated_qsettings: Path):

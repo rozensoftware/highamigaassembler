@@ -162,6 +162,15 @@ def test_write_configured_color_screen(tmp_path: Path):
     assert doc.format_version == 1
     assert doc.mode == "320x256x32"
     assert doc.color == 4
+    assert doc.first is True
+    later = write_configured_screen(
+        tmp_path,
+        name="later_room",
+        mode="320x256x32",
+        background_kind="color",
+        color_text="1",
+    )
+    assert load_scr(later).first is False
     companion = tmp_path / "assets" / "mine_room.has"
     text = companion.read_text(encoding="utf-8")
     assert "proc scr_mine_room_init()" in text
@@ -192,6 +201,7 @@ def test_write_configured_maze_screen(tmp_path: Path):
     )
     doc = load_scr(dest)
     assert doc.format_version == 2
+    assert doc.first is True
     assert doc.tile_size == 16
     assert doc.tileset_path == "tiles.png"
     assert (tmp_path / "assets" / "tiles.png").is_file()
@@ -383,6 +393,54 @@ def test_place_move_delete_bob_on_screen(qapp, tmp_path: Path):
         assert doc.double_buffer is False
         assert doc.bob_instances[0].x == 12
         assert doc.bob_instances[0].y == 18
+    finally:
+        window.close()
+
+
+def test_first_screen_tick_clears_the_other_screen(qapp, tmp_path: Path):
+    from PIL import Image
+
+    from rozgefac.app import AppCore
+    from rozgefac.plugins.builtin_scr_editor.editor import ScrEditor
+    from rozgefac.plugins.builtin_sscr_editor.editor import SscrEditor
+    from tools.sscr_export import load_sscr
+
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    title = assets / "title.scr"
+    title.write_text(
+        "SCREEN title\nFORMAT 1\nMODE 320x256x32\nFIRST yes\nBACKGROUND COLOR 0\n",
+        encoding="utf-8",
+    )
+    Image.new("RGB", (32, 16), (10, 20, 30)).save(assets / "tiles.png")
+    level = assets / "level1.sscr"
+    rows = "\n".join(" ".join("0" for _ in range(20)) for _ in range(16))
+    level.write_text(
+        "SSCR level1\nFORMAT 1\nMODE 320x256x32\nFIRST no\nSCREENS 1 1\nSCROLL 2\n"
+        'BACKGROUND COLOR 0\nTILESET "tiles.png"\nTILE 16\nDOUBLEBUFFER yes\n'
+        f"MAP\n{rows}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "rozgefac_assets.has").write_text("// empty\n", encoding="utf-8")
+
+    core = AppCore()
+    window = core.bootstrap(qapp)
+    try:
+        core.open_project_dir(tmp_path)
+        window.open_document(str(title))
+        title_editor = window._tabs.currentWidget()
+        assert isinstance(title_editor, ScrEditor)
+        assert title_editor._first.isChecked()
+        window.open_document(str(level))
+        level_editor = window._tabs.currentWidget()
+        assert isinstance(level_editor, SscrEditor)
+        assert not level_editor._first.isChecked()
+        level_editor._first.setChecked(True)
+        assert not title_editor._first.isChecked()
+        assert load_scr(title).first is False
+        assert level_editor.save()
+        assert load_sscr(level).first is True
+        assert "FIRST no" in title.read_text(encoding="utf-8")
     finally:
         window.close()
 
@@ -831,6 +889,46 @@ def test_atlas_checkbox_click_does_not_crash(qapp, tmp_path: Path):
         assert bob._list.item(0).text() == "Empty"
         assert bob._list.item(1).text() == "walk/frame_0.png"
         assert _checked_atlas_frames(props) == ["frame_0.png"]
+    finally:
+        window.close()
+
+
+def test_atlas_add_word_survives_reselect(qapp, tmp_path: Path):
+    from PySide6.QtWidgets import QDockWidget
+
+    from rozgefac.app import AppCore
+    from rozgefac.plugins.builtin_asset_browser.properties_panel import PropertiesPanel
+
+    src = ROOT / "examples" / "tests" / "compiler" / "assets"
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    shutil.copy(src / "mini_atlas.xml", assets / "walk.xml")
+    shutil.copy(src / "mini_atlas.png", assets / "mini_atlas.png")
+    (tmp_path / "rozgefac_assets.has").write_text(
+        '#import atlas "assets/walk.xml" as walk planes=5;\n',
+        encoding="utf-8",
+    )
+
+    core = AppCore()
+    window = core.bootstrap(qapp)
+    try:
+        core.open_project_dir(tmp_path)
+        xml = assets / "walk.xml"
+        selection = core.services.get("selection")
+        selection.select(xml)
+        props = window.findChild(QDockWidget, "properties").widget()
+        assert isinstance(props, PropertiesPanel)
+        box = props._prop_opts._controls["add_word"][1]
+        assert not box.isChecked()
+        box.setChecked(True)
+        qapp.processEvents()
+        has_text = (tmp_path / "rozgefac_assets.has").read_text(encoding="utf-8")
+        assert "add_word" in has_text
+
+        selection.select(assets / "mini_atlas.png")
+        selection.select(xml)
+        box = props._prop_opts._controls["add_word"][1]
+        assert box.isChecked()
     finally:
         window.close()
 

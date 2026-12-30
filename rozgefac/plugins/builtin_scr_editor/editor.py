@@ -79,6 +79,7 @@ def default_scr_text(name: str, mode: str = MODE_LORES) -> str:
         f"SCREEN {name}\n"
         "FORMAT 1\n"
         f"MODE {mode}\n"
+        "FIRST no\n"
         "BACKGROUND COLOR 0\n"
     )
 
@@ -577,6 +578,11 @@ class ScrEditor(QWidget):
         self._double_buf = QCheckBox("Double buffered")
         self._double_buf.setChecked(True)
         form.addRow(self._double_buf)
+        self._first = QCheckBox("First screen")
+        self._first.setToolTip(
+            "Show this screen when the game starts. Only one screen can be first."
+        )
+        form.addRow(self._first)
         self._show_anim = QCheckBox("Show Animation")
         self._show_anim.setChecked(True)
         self._show_anim.setToolTip(
@@ -645,6 +651,7 @@ class ScrEditor(QWidget):
         self._tile_size.currentIndexChanged.connect(self._on_tile_size_changed)
         self._palette.currentRowChanged.connect(self._on_palette_row)
         self._double_buf.toggled.connect(self._on_changed)
+        self._first.toggled.connect(self._on_first_toggled)
         self._show_anim.toggled.connect(self._on_show_animation_toggled)
 
         if self._screen_edit is not None:
@@ -668,6 +675,8 @@ class ScrEditor(QWidget):
             text = self._scr.dump_scr(self._build_doc())
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.path.write_text(text, encoding="utf-8")
+            if self._first.isChecked():
+                self._claim_first_screen()
             self._set_dirty(False)
             self._error.setText("")
             return True
@@ -749,6 +758,7 @@ class ScrEditor(QWidget):
             self._map = []
         self._double_buffer = bool(getattr(doc, "double_buffer", True))
         self._double_buf.setChecked(self._double_buffer)
+        self._first.setChecked(bool(getattr(doc, "first", False)))
         self._bobs = []
         self._empties = []
         self._anim_clips.clear()
@@ -1248,6 +1258,7 @@ class ScrEditor(QWidget):
             f"SCREEN {name}",
             f"FORMAT {fmt}",
             f"MODE {mode}",
+            f"FIRST {'yes' if self._first.isChecked() else 'no'}",
         ]
         if bg_kind == "color" or tiles:
             lines.append(f"BACKGROUND COLOR {self._selected_color_index()}")
@@ -1293,6 +1304,29 @@ class ScrEditor(QWidget):
             if idx >= 0:
                 tabs.setTabText(idx, self.path.name + (" *" if dirty else ""))
         _ = parent
+
+    def _on_first_toggled(self, checked: bool) -> None:
+        if self._loading:
+            return
+        if checked:
+            self._claim_first_screen()
+        self._set_dirty(True)
+
+    def _claim_first_screen(self) -> None:
+        from rozgefac.services.screen_first import (
+            claim_first_screen,
+            release_other_first_screens,
+        )
+
+        root = self._project_root()
+        if root is not None:
+            claim_first_screen(root, self.path)
+        release_other_first_screens(self)
+
+    def release_first_screen(self) -> None:
+        from rozgefac.services.screen_first import release_first_checkbox
+
+        release_first_checkbox(self)
 
     def _on_changed(self) -> None:
         if self._loading:

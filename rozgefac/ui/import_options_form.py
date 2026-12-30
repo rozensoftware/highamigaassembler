@@ -44,6 +44,7 @@ class ImportOptionsForm(QWidget):
 
     kind_changed = Signal(str)
     atlas_selection_changed = Signal()
+    options_changed = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -63,6 +64,7 @@ class ImportOptionsForm(QWidget):
         self._atlas_xml: Path | None = None
         self._pending_sprite_filter: list[str] | None = None
         self._atlas_populating = False
+        self._syncing = 0
         self.set_kind("bob")
 
     @property
@@ -70,28 +72,36 @@ class ImportOptionsForm(QWidget):
         return self._kind
 
     def set_kind(self, kind: str, *, apply_defaults: bool = True) -> None:
-        self._kind = kind
-        self._clear_form()
-        builder = {
-            "bob": self._build_bob,
-            "sprite": self._build_sprite,
-            "image": self._build_image,
-            "sound": self._build_sound,
-            "music": self._build_none,
-            "palette": self._build_palette,
-            "tileset": self._build_tileset,
-            "tilemap": self._build_tilemap,
-            "atlas": self._build_atlas,
-        }.get(kind, self._build_none)
-        builder()
-        if apply_defaults:
-            self.set_from_options_string(self._default_string_for(kind))
+        self._syncing += 1
+        try:
+            self._kind = kind
+            self._clear_form()
+            builder = {
+                "bob": self._build_bob,
+                "sprite": self._build_sprite,
+                "image": self._build_image,
+                "sound": self._build_sound,
+                "music": self._build_none,
+                "palette": self._build_palette,
+                "tileset": self._build_tileset,
+                "tilemap": self._build_tilemap,
+                "atlas": self._build_atlas,
+            }.get(kind, self._build_none)
+            builder()
+            if apply_defaults:
+                self.set_from_options_string(self._default_string_for(kind))
+        finally:
+            self._syncing -= 1
         self.kind_changed.emit(kind)
 
     def set_from_options_string(self, options: str) -> None:
         parsed = self._canonical_options(parse_options_string(options or ""))
-        self._reset_controls()
-        self._apply_parsed(parsed)
+        self._syncing += 1
+        try:
+            self._reset_controls()
+            self._apply_parsed(parsed)
+        finally:
+            self._syncing -= 1
 
     def options_error(self) -> str | None:
         """Return a user-facing reason these options cannot be saved."""
@@ -172,11 +182,13 @@ class ImportOptionsForm(QWidget):
         spin = QSpinBox()
         spin.setRange(minimum, maximum)
         spin.setValue(value)
+        spin.valueChanged.connect(self._emit_options_changed)
         if optional:
             en = QCheckBox("set")
             en.setChecked(False)
             spin.setEnabled(False)
             en.toggled.connect(spin.setEnabled)
+            en.toggled.connect(self._emit_options_changed)
             row = QWidget()
             lay = QHBoxLayout(row)
             lay.setContentsMargins(0, 0, 0, 0)
@@ -196,6 +208,7 @@ class ImportOptionsForm(QWidget):
             combo.addItem(item, item)
         idx = combo.findData(current)
         combo.setCurrentIndex(max(0, idx))
+        combo.currentIndexChanged.connect(self._emit_options_changed)
         self._form.addRow(label, combo)
         self._controls[key] = ("combo", combo)
         self._defaults[key] = current
@@ -203,17 +216,20 @@ class ImportOptionsForm(QWidget):
     def _add_check(self, key: str, label: str, checked: bool = False) -> None:
         cb = QCheckBox(label)
         cb.setChecked(checked)
+        cb.toggled.connect(self._emit_options_changed)
         self._form.addRow("", cb)
         self._controls[key] = ("check", cb)
         self._defaults[key] = checked
 
     def _add_line(self, key: str, label: str, text: str = "", optional: bool = True) -> None:
         edit = QLineEdit(text)
+        edit.editingFinished.connect(self._emit_options_changed)
         if optional:
             en = QCheckBox("set")
             en.setChecked(bool(text))
             edit.setEnabled(bool(text))
             en.toggled.connect(edit.setEnabled)
+            en.toggled.connect(self._emit_options_changed)
             row = QWidget()
             lay = QHBoxLayout(row)
             lay.setContentsMargins(0, 0, 0, 0)
@@ -342,6 +358,11 @@ class ImportOptionsForm(QWidget):
         # Re-apply XML list if we already know the path (kind rebuild).
         if self._atlas_xml is not None:
             self._populate_atlas_sprites(self._atlas_xml)
+
+    def _emit_options_changed(self, *_args) -> None:
+        if self._syncing or self._atlas_populating:
+            return
+        self.options_changed.emit()
 
     def _on_atlas_item_changed(self, _item: QListWidgetItem) -> None:
         if self._atlas_populating:

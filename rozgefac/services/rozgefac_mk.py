@@ -68,7 +68,9 @@ EXE_FILE := $(BUILD_DIR)/{stem}.exe
 LIB_OBJS := {lib_objs if lib_objs else ""}
 
 SCR_EXPORT := $(PYTHON) $(HAS_ROOT)/tools/scr_export.py
+SSCR_EXPORT := $(PYTHON) $(HAS_ROOT)/tools/sscr_export.py
 SCREEN_RUNTIME := $(HAS_ROOT)/runtime/screen_runtime.has
+SSCR_RUNTIME := $(HAS_ROOT)/runtime/sscr_runtime.has
 BOB_MANAGER := $(HAS_ROOT)/runtime/bob_manager.has
 EMPTY_MANAGER := $(HAS_ROOT)/runtime/empty_manager.has
 """

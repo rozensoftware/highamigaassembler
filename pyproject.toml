@@ -56,6 +56,7 @@ has-texturepacker-atlas-importer = "hasc.tool_runner:texturepacker_atlas_importe
 has-tile-importer = "hasc.tool_runner:tile_importer"
 has-tiled-map-importer = "hasc.tool_runner:tiled_map_importer"
 has-scr-export = "hasc.tool_runner:scr_export"
+has-sscr-export = "hasc.tool_runner:sscr_export"
 has-zx0-packer = "hasc.tool_runner:zx0_packer"
 has-gui-creator = "guicreator.__main__:main"
 rozgefac = "rozgefac.__main__:main"

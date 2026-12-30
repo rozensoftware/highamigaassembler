@@ -1,0 +1,295 @@
+// Scrolling-screen runtime for .sscr documents.
+// Bakes a tile map into one Chip world buffer, then each frame copies the
+// camera window into a wide display buffer, pastes BOBs in view space, and
+// fine-scrolls with DDFSTRT. The map stays single-buffered; the screen stays
+// double-buffered. This module does not call TakeSystem and has no frame loop.
+// After TakeSystem(), a5 stays CUSTOM ($DFF000).
+
+#pragma lockreg(a5);
+
+extern func SetGraphicsMode(mode: int) -> int;
+extern func LoadPalette(palette: ptr, count: int) -> int;
+extern func FillInterleaved(dest: ptr, width_px: int, height: int, planes: int, index: int) -> int;
+extern func CopyInterleavedWindow(src: ptr, dst: ptr, src_bpr: int, dst_bpr: int, planes: int, src_x: int, src_y: int, width_px: int, height: int, dst_x: int) -> int;
+extern func SscrBegin(buf1: ptr, buf2: ptr, bpr: int, planes: int) -> int;
+extern func SscrEnd() -> int;
+extern func SscrSetFine(px: int) -> int;
+extern func BlitTile(tileset: ptr, index0: int, tile_w: int, tile_h: int, planes: int, dest: int, dest_bpr: int, x: int, y: int) -> int;
+extern func SwapScreen() -> int;
+extern func BobAdvanceAnims() -> int;
+extern func BobPasteView(origin_x: int, origin_y: int, view_w: int) -> int;
+extern var gfx_current_screen_ptr: int;
+
+public SscrShow;
+public SscrPresent;
+public SscrScrollLeft;
+public SscrScrollRight;
+public SscrScrollUp;
+public SscrScrollDown;
+public SscrCenterOn;
+public SscrCameraX;
+public SscrCameraY;
+public SscrSpeed;
+public SscrRelease;
+
+// Max hires 4x4 world is (2560+32)*1024*4/8 = 1327104.
+// Max hires display is 704*256*4/8 = 90112: 32 px left pad, 640 view, 32 px fetch margin.
+bss_chip sscr_chip:
+    sscr_world.b[1327104]
+    sscr_disp1.b[90112]
+    sscr_disp2.b[90112]
+
+bss sscr_state:
+    ss_mode.l: 1
+    ss_color.l: 1
+    ss_planes.l: 1
+    ss_tile.l: 1
+    ss_cols.l: 1
+    ss_rows.l: 1
+    ss_map_w.l: 1
+    ss_map_h.l: 1
+    ss_view_w.l: 1
+    ss_disp_w.l: 1
+    ss_pad.l: 1
+    ss_world_bpr.l: 1
+    ss_disp_bpr.l: 1
+    ss_speed.l: 1
+    ss_cam_x.l: 1
+    ss_cam_y.l: 1
+    ss_double.l: 1
+    ss_tileset.l: 1
+    ss_map.l: 1
+    ss_ready.l: 1
+
+code sscr_runtime:
+
+    proc SscrClamp() -> int
+    {
+        var max_x: int;
+        var max_y: int;
+
+        max_x = ss_map_w - ss_view_w;
+        max_y = ss_map_h - 256;
+        if (max_x < 0) {
+            max_x = 0;
+        }
+        if (max_y < 0) {
+            max_y = 0;
+        }
+        if (ss_cam_x < 0) {
+            ss_cam_x = 0;
+        }
+        if (ss_cam_y < 0) {
+            ss_cam_y = 0;
+        }
+        if (ss_cam_x > max_x) {
+            ss_cam_x = max_x;
+        }
+        if (ss_cam_y > max_y) {
+            ss_cam_y = max_y;
+        }
+        return 0;
+    }
+
+    proc SscrBake() -> int
+    {
+        var x: int;
+        var y: int;
+        var cell: int;
+        var result: int;
+        var map: word*;
+        var world_w: int;
+
+        world_w = ss_map_w + ss_pad;
+        result = FillInterleaved(&sscr_world, world_w, ss_map_h, ss_planes, ss_color);
+        if (result < 0) {
+            return -1;
+        }
+        map = ss_map;
+        y = 0;
+        while (y < ss_rows) {
+            x = 0;
+            while (x < ss_cols) {
+                cell = map[y * ss_cols + x];
+                if (cell != 0) {
+                    result = BlitTile(ss_tileset, cell - 1, ss_tile, ss_tile, ss_planes, &sscr_world, ss_world_bpr, x * ss_tile, y * ss_tile);
+                    if (result < 0) {
+                        return -1;
+                    }
+                }
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+        return 0;
+    }
+
+    proc SscrShow(mode: int, color: int, palette: ptr, colors: int, tileset: ptr, map: word*, tile: int, cols: int, rows: int, planes: int, screens_w: int, screens_h: int, speed: int, doublebuf: int) -> int
+    {
+        var result: int;
+
+        if (mode != 0) {
+            if (mode != 1) {
+                return -1;
+            }
+        }
+        if (speed < 1) {
+            return -1;
+        }
+        if (speed > 8) {
+            return -1;
+        }
+        result = SetGraphicsMode(mode);
+        if (result < 0) {
+            return -1;
+        }
+        call LoadPalette(palette, colors);
+        ss_mode = mode;
+        ss_color = color;
+        ss_planes = planes;
+        ss_tile = tile;
+        ss_cols = cols;
+        ss_rows = rows;
+        ss_tileset = tileset;
+        ss_map = map;
+        ss_speed = speed;
+        ss_double = doublebuf;
+        ss_view_w = 320;
+        ss_pad = 16;
+        ss_disp_w = 352;
+        ss_disp_bpr = 44;
+        if (mode == 1) {
+            ss_view_w = 640;
+            ss_pad = 32;
+            ss_disp_w = 704;
+            ss_disp_bpr = 88;
+        }
+        ss_map_w = screens_w * ss_view_w;
+        ss_map_h = screens_h * 256;
+        ss_world_bpr = (ss_map_w + ss_pad) / 8;
+        ss_cam_x = 0;
+        ss_cam_y = 0;
+        result = SscrBegin(&sscr_disp1, &sscr_disp2, ss_disp_bpr, ss_planes);
+        if (result < 0) {
+            return -1;
+        }
+        result = SscrBake();
+        if (result < 0) {
+            return -1;
+        }
+        ss_ready = 1;
+        return 0;
+    }
+
+    proc SscrPresent() -> int
+    {
+        var aligned: int;
+        var fine: int;
+        var result: int;
+        var src_x: int;
+        var dst_x: int;
+        var copy_w: int;
+
+        if (ss_ready == 0) {
+            return -1;
+        }
+        call SscrClamp();
+        // Paint the hidden display buffer, then leave it current for the next Show.
+        if (ss_double != 0) {
+            call SwapScreen();
+        }
+        aligned = ss_cam_x / 16;
+        aligned = aligned * 16;
+        fine = ss_cam_x - aligned;
+        if (ss_mode == 1) {
+            fine = fine / 2;
+            fine = fine * 2;
+        }
+        result = FillInterleaved(gfx_current_screen_ptr, ss_disp_w, 256, ss_planes, ss_color);
+        if (result < 0) {
+            return -1;
+        }
+        src_x = aligned - ss_pad;
+        dst_x = 0;
+        copy_w = ss_view_w + ss_pad + ss_pad;
+        if (src_x < 0) {
+            dst_x = 0 - src_x;
+            copy_w = ss_view_w + ss_pad + aligned;
+            src_x = 0;
+        }
+        result = CopyInterleavedWindow(&sscr_world, gfx_current_screen_ptr, ss_world_bpr, ss_disp_bpr, ss_planes, src_x, ss_cam_y, copy_w, 256, dst_x);
+        if (result < 0) {
+            return -1;
+        }
+        call BobAdvanceAnims();
+        call BobPasteView(aligned - ss_pad, ss_cam_y, ss_disp_w);
+        call SscrSetFine(fine);
+        return 0;
+    }
+
+    proc SscrScrollLeft() -> int
+    {
+        if (ss_ready == 0) {
+            return -1;
+        }
+        ss_cam_x = ss_cam_x - ss_speed;
+        return SscrClamp();
+    }
+
+    proc SscrScrollRight() -> int
+    {
+        if (ss_ready == 0) {
+            return -1;
+        }
+        ss_cam_x = ss_cam_x + ss_speed;
+        return SscrClamp();
+    }
+
+    proc SscrScrollUp() -> int
+    {
+        if (ss_ready == 0) {
+            return -1;
+        }
+        ss_cam_y = ss_cam_y - ss_speed;
+        return SscrClamp();
+    }
+
+    proc SscrScrollDown() -> int
+    {
+        if (ss_ready == 0) {
+            return -1;
+        }
+        ss_cam_y = ss_cam_y + ss_speed;
+        return SscrClamp();
+    }
+
+    proc SscrCenterOn(x: int, y: int) -> int
+    {
+        if (ss_ready == 0) {
+            return -1;
+        }
+        ss_cam_x = x - (ss_view_w / 2);
+        ss_cam_y = y - 128;
+        return SscrClamp();
+    }
+
+    proc SscrCameraX() -> int
+    {
+        return ss_cam_x;
+    }
+
+    proc SscrCameraY() -> int
+    {
+        return ss_cam_y;
+    }
+
+    proc SscrSpeed() -> int
+    {
+        return ss_speed;
+    }
+
+    proc SscrRelease() -> int
+    {
+        ss_ready = 0;
+        return SscrEnd();
+    }

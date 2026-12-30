@@ -1,9 +1,10 @@
 ; =============================================================================
 ; (c) 2026 by Piotr Rozentreter (Rozsoft)
 ; tilemap.s
-; Fast tile blit for mode 0 (320x256 lores, 1..5 interleaved planes).
+; Fast tile blit for mode 0 (320x256 lores, 1..5 interleaved planes)
+; and mode 1 (640x256 hires, 1..4 interleaved planes).
 ; Opaque ($09F0) and colour-index-0 cookie-cut ($0FCA) paths.
-; Mode 1 (640x256) is BOB-only — these routines refuse hires.
+; HAM6 and dual playfield are refused. dest_bpr is the caller plane row.
 ;
 ; Multi-layer map layout (from #import tilemap ... layers=):
 ;   map: DC.W w,h / DC.W layer_count / DC.W tile_w,tile_h / DC.L layer0..
@@ -28,6 +29,19 @@ WAITBLIT:MACRO
 
     SECTION tilemap_code,CODE
     CNOP 0,4
+
+; d0 = 0 when the current mode can stamp tiles (lores or hires), else -1.
+; Lives in tilemap_code so callers can bsr within one hunk.
+_tm_mode_ok:
+    move.w gfx_current_mode,d0
+    beq.s .tm_mode_yes
+    cmp.w #1,d0
+    beq.s .tm_mode_yes
+    moveq #-1,d0
+    rts
+.tm_mode_yes:
+    moveq #0,d0
+    rts
 
 ; ---------------------------------------------------------------------------
 ; _tm_blit_one
@@ -245,14 +259,14 @@ _tm_blit_one_trans:
 ; Input:  8(a6)=tileset  12(a6)=index0  16(a6)=tile_w  20(a6)=tile_h
 ;        24(a6)=planes  28(a6)=dest  32(a6)=dest_bpr  36(a6)=x  40(a6)=y
 ; Output: d0=0 ok, -1 error
-; Description: Opaque blitter copy of one planar tile (mode 0 only).
+; Description: Opaque blitter copy of one planar tile (mode 0 or 1).
 ; -----------------------------------------------------------------------------
     XDEF BlitTile
 BlitTile:
     link a6,#0
     movem.l d1-d7/a0-a4,-(sp)
 
-    move.w gfx_current_mode,d0
+    bsr _tm_mode_ok
     bne.s .bt_fail
 
     move.l 8(a6),a0
@@ -286,7 +300,7 @@ BlitTileTrans:
     link a6,#0
     movem.l d1-d7/a0-a4,-(sp)
 
-    move.w gfx_current_mode,d0
+    bsr _tm_mode_ok
     bne.s .btt_fail
 
     move.l 8(a6),a0
@@ -321,7 +335,7 @@ DrawTilemapLayer:
     link a6,#0
     movem.l d1-d7/a0-a4,-(sp)
 
-    move.w gfx_current_mode,d0
+    bsr _tm_mode_ok
     bne .dl_fail
 
     move.l 8(a6),a3
@@ -394,7 +408,7 @@ DrawTilemapLayerTrans:
     link a6,#0
     movem.l d1-d7/a0-a4,-(sp)
 
-    move.w gfx_current_mode,d0
+    bsr _tm_mode_ok
     bne .dlt_fail
 
     move.l 8(a6),a3
@@ -469,7 +483,7 @@ DrawTilemapGrid:
     link a6,#0
     movem.l d1-d7/a0-a4,-(sp)
 
-    move.w gfx_current_mode,d0
+    bsr _tm_mode_ok
     bne .dg_fail
 
     move.l 8(a6),a3
@@ -549,7 +563,7 @@ DrawTilemap:
     link a6,#-4
     movem.l d1-d7/a0-a4,-(sp)
 
-    move.w gfx_current_mode,d0
+    bsr _tm_mode_ok
     bne .dt_fail
 
     move.l 8(a6),a2
@@ -621,7 +635,7 @@ DrawTilemapMulti:
     link a6,#-4
     movem.l d1-d7/a0-a4,-(sp)
 
-    move.w gfx_current_mode,d0
+    bsr _tm_mode_ok
     bne .dm_fail
 
     move.l 8(a6),a2

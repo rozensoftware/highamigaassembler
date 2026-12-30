@@ -9,19 +9,23 @@ include rozgefac.mk
 
 ROOT_SCREEN_SRCS := $(wildcard *.scr)
 ASSET_SCREEN_SRCS := $(wildcard assets/*.scr)
-SCREEN_SRCS := $(strip $(ROOT_SCREEN_SRCS) $(ASSET_SCREEN_SRCS))
+ROOT_SSCR_SRCS := $(wildcard *.sscr)
+ASSET_SSCR_SRCS := $(wildcard assets/*.sscr)
+SCREEN_SRCS := $(strip $(ROOT_SCREEN_SRCS) $(ASSET_SCREEN_SRCS) $(ROOT_SSCR_SRCS) $(ASSET_SSCR_SRCS))
 ANIM_DOCS := $(wildcard *.anim) $(wildcard assets/*.anim)
-SCREEN_HAS := $(strip $(ROOT_SCREEN_SRCS:%.scr=$(BUILD_DIR)/screens/%.has) $(ASSET_SCREEN_SRCS:assets/%.scr=$(BUILD_DIR)/screens/%.has))
-SCREEN_OBJS := $(strip $(ROOT_SCREEN_SRCS:%.scr=$(BUILD_DIR)/screens/%.o) $(ASSET_SCREEN_SRCS:assets/%.scr=$(BUILD_DIR)/screens/%.o))
-SCREEN_CODE_HAS := $(strip $(ROOT_SCREEN_SRCS:%.scr=%.has) $(ASSET_SCREEN_SRCS:assets/%.scr=assets/%.has))
-SCREEN_CODE_OBJS := $(strip $(ROOT_SCREEN_SRCS:%.scr=$(BUILD_DIR)/screens/%_code.o) $(ASSET_SCREEN_SRCS:assets/%.scr=$(BUILD_DIR)/screens/%_code.o))
+SCREEN_HAS := $(strip $(ROOT_SCREEN_SRCS:%.scr=$(BUILD_DIR)/screens/%.has) $(ASSET_SCREEN_SRCS:assets/%.scr=$(BUILD_DIR)/screens/%.has) $(ROOT_SSCR_SRCS:%.sscr=$(BUILD_DIR)/screens/%.has) $(ASSET_SSCR_SRCS:assets/%.sscr=$(BUILD_DIR)/screens/%.has))
+SCREEN_OBJS := $(strip $(ROOT_SCREEN_SRCS:%.scr=$(BUILD_DIR)/screens/%.o) $(ASSET_SCREEN_SRCS:assets/%.scr=$(BUILD_DIR)/screens/%.o) $(ROOT_SSCR_SRCS:%.sscr=$(BUILD_DIR)/screens/%.o) $(ASSET_SSCR_SRCS:assets/%.sscr=$(BUILD_DIR)/screens/%.o))
+SCREEN_CODE_HAS := $(strip $(ROOT_SCREEN_SRCS:%.scr=%.has) $(ASSET_SCREEN_SRCS:assets/%.scr=assets/%.has) $(ROOT_SSCR_SRCS:%.sscr=%.has) $(ASSET_SSCR_SRCS:assets/%.sscr=assets/%.has))
+SCREEN_CODE_OBJS := $(strip $(ROOT_SCREEN_SRCS:%.scr=$(BUILD_DIR)/screens/%_code.o) $(ASSET_SCREEN_SRCS:assets/%.scr=$(BUILD_DIR)/screens/%_code.o) $(ROOT_SSCR_SRCS:%.sscr=$(BUILD_DIR)/screens/%_code.o) $(ASSET_SSCR_SRCS:assets/%.sscr=$(BUILD_DIR)/screens/%_code.o))
 SCREEN_DISPATCH_HAS := $(BUILD_DIR)/screens/screen_dispatch.has
 SCREEN_IDS_HAS := $(BUILD_DIR)/screens/screen_ids.has
 SCREEN_DISPATCH_OBJ := $(BUILD_DIR)/screens/screen_dispatch.o
 SCREEN_MAIN := screen_main.has
 SCREEN_MAIN_OBJ := $(BUILD_DIR)/screen_main.o
 SCREEN_RUNTIME_OBJ :=
+SCREEN_SSCR_OBJ :=
 SCREEN_TILEMAP_OBJ :=
+SCREEN_BLITTER_OBJ :=
 SCREEN_BOB_OBJ :=
 SCREEN_BOB_ANIM_OBJ :=
 SCREEN_BOB_MGR_OBJ :=
@@ -31,12 +35,23 @@ SCREEN_HEAP_OBJ :=
 SCREEN_STR_OBJ :=
 SCREEN_HELPERS_OBJ :=
 SCREEN_EMPTY_MGR_OBJ :=
-ifneq ($(SCREEN_SRCS),)
+ifneq ($(strip $(ROOT_SCREEN_SRCS) $(ASSET_SCREEN_SRCS)),)
 	SCREEN_RUNTIME_OBJ := $(BUILD_DIR)/screen_runtime.o
+endif
+ifneq ($(strip $(ROOT_SSCR_SRCS) $(ASSET_SSCR_SRCS)),)
+	SCREEN_SSCR_OBJ := $(BUILD_DIR)/sscr_runtime.o
+	ifeq ($(filter $(BUILD_DIR)/blitter.o,$(LIB_OBJS)),)
+		SCREEN_BLITTER_OBJ := $(BUILD_DIR)/blitter.o
+	endif
+endif
+ifneq ($(SCREEN_SRCS),)
 	ifeq ($(filter $(BUILD_DIR)/tilemap.o,$(LIB_OBJS)),)
 		SCREEN_TILEMAP_OBJ := $(BUILD_DIR)/tilemap.o
 	endif
 	SCREEN_BOB_SCRS := $(shell grep -l -E '^[[:space:]]*(BOB|ANIM)[[:space:]]' $(SCREEN_SRCS) 2>/dev/null)
+	ifneq ($(strip $(ROOT_SSCR_SRCS) $(ASSET_SSCR_SRCS)),)
+		SCREEN_BOB_SCRS := $(SCREEN_SRCS)
+	endif
 	ifneq ($(SCREEN_BOB_SCRS),)
 		ifeq ($(filter $(BUILD_DIR)/bob.o,$(LIB_OBJS)),)
 			SCREEN_BOB_OBJ := $(BUILD_DIR)/bob.o
@@ -80,7 +95,7 @@ $(BUILD_DIR):
 	@mkdir -p $(BUILD_DIR)/gen 2>/dev/null || true
 	@mkdir -p $(BUILD_DIR)/screens 2>/dev/null || true
 
-$(EXE_FILE): $(MAIN_OBJ) $(SCREEN_OBJS) $(SCREEN_CODE_OBJS) $(SCREEN_DISPATCH_OBJ) $(SCREEN_MAIN_OBJ) $(SCREEN_RUNTIME_OBJ) $(SCREEN_TILEMAP_OBJ) $(SCREEN_BOB_OBJ) $(SCREEN_BOB_ANIM_OBJ) $(SCREEN_BOB_MGR_OBJ) $(SCREEN_BOB_CATALOG_OBJ) $(SCREEN_EMPTY_MGR_OBJ) $(SCREEN_HEAP_OBJ) $(SCREEN_STR_OBJ) $(SCREEN_HELPERS_OBJ) $(LIB_OBJS)
+$(EXE_FILE): $(MAIN_OBJ) $(SCREEN_OBJS) $(SCREEN_CODE_OBJS) $(SCREEN_DISPATCH_OBJ) $(SCREEN_MAIN_OBJ) $(SCREEN_RUNTIME_OBJ) $(SCREEN_SSCR_OBJ) $(SCREEN_TILEMAP_OBJ) $(SCREEN_BLITTER_OBJ) $(SCREEN_BOB_OBJ) $(SCREEN_BOB_ANIM_OBJ) $(SCREEN_BOB_MGR_OBJ) $(SCREEN_BOB_CATALOG_OBJ) $(SCREEN_EMPTY_MGR_OBJ) $(SCREEN_HEAP_OBJ) $(SCREEN_STR_OBJ) $(SCREEN_HELPERS_OBJ) $(LIB_OBJS)
 	@echo "Linking -> $(notdir $@)"
 	$(VLINK) $(VLINK_FLAGS) $^ -o $@
 
@@ -100,13 +115,27 @@ $(BUILD_DIR)/screens/%.has: assets/%.scr $(HAS_ROOT)/tools/scr_export.py $(HAS_R
 	@echo "Exporting $< -> $@"
 	PYTHONPATH=$(PYTHONPATH) $(SCR_EXPORT) "$<" -o "$@" --ensure-codebehind
 
+$(BUILD_DIR)/screens/%.has: %.sscr $(HAS_ROOT)/tools/sscr_export.py $(HAS_ROOT)/tools/scr_export.py $(HAS_ROOT)/tools/anim_export.py $(ANIM_DOCS) | $(BUILD_DIR)
+	@echo "Exporting $< -> $@"
+	PYTHONPATH=$(PYTHONPATH) $(SSCR_EXPORT) "$<" -o "$@" --ensure-codebehind
+
+$(BUILD_DIR)/screens/%.has: assets/%.sscr $(HAS_ROOT)/tools/sscr_export.py $(HAS_ROOT)/tools/scr_export.py $(HAS_ROOT)/tools/anim_export.py $(ANIM_DOCS) | $(BUILD_DIR)
+	@echo "Exporting $< -> $@"
+	PYTHONPATH=$(PYTHONPATH) $(SSCR_EXPORT) "$<" -o "$@" --ensure-codebehind
+
 %.has: %.scr $(HAS_ROOT)/tools/scr_export.py
 	PYTHONPATH=$(PYTHONPATH) $(SCR_EXPORT) "$<" --codebehind-only
 
 assets/%.has: assets/%.scr $(HAS_ROOT)/tools/scr_export.py
 	PYTHONPATH=$(PYTHONPATH) $(SCR_EXPORT) "$<" --codebehind-only
 
-$(SCREEN_DISPATCH_HAS): $(SCREEN_SRCS) $(HAS_ROOT)/tools/scr_export.py | $(BUILD_DIR)
+%.has: %.sscr $(HAS_ROOT)/tools/sscr_export.py
+	PYTHONPATH=$(PYTHONPATH) $(SSCR_EXPORT) "$<" --codebehind-only
+
+assets/%.has: assets/%.sscr $(HAS_ROOT)/tools/sscr_export.py
+	PYTHONPATH=$(PYTHONPATH) $(SSCR_EXPORT) "$<" --codebehind-only
+
+$(SCREEN_DISPATCH_HAS): $(SCREEN_SRCS) $(HAS_ROOT)/tools/scr_export.py $(HAS_ROOT)/tools/sscr_export.py | $(BUILD_DIR)
 	@echo "Generating screen dispatcher"
 	PYTHONPATH=$(PYTHONPATH) $(SCR_EXPORT) --dispatch --project-root . -o "$@"
 
@@ -133,6 +162,13 @@ $(BUILD_DIR)/screen_runtime.s: $(SCREEN_RUNTIME) | $(BUILD_DIR)
 	PYTHONPATH=$(PYTHONPATH) $(HASC) $(HASC_FLAGS) "$(abspath $<)" -o "$(abspath $@)"
 
 $(BUILD_DIR)/screen_runtime.o: $(BUILD_DIR)/screen_runtime.s
+	$(VASM) $(VASM_FLAGS) -o $@ $<
+
+$(BUILD_DIR)/sscr_runtime.s: $(SSCR_RUNTIME) | $(BUILD_DIR)
+	@echo "Compiling sscr_runtime.has -> $(notdir $@)"
+	PYTHONPATH=$(PYTHONPATH) $(HASC) $(HASC_FLAGS) "$(abspath $<)" -o "$(abspath $@)"
+
+$(BUILD_DIR)/sscr_runtime.o: $(BUILD_DIR)/sscr_runtime.s
 	$(VASM) $(VASM_FLAGS) -o $@ $<
 
 $(BUILD_DIR)/screens/bob_catalog.has: rozgefac_assets.has $(wildcard assets/*) $(HAS_ROOT)/tools/scr_export.py | $(BUILD_DIR)
@@ -173,7 +209,7 @@ $(ASM_SOURCE): $(MAIN_HAS) rozgefac_assets.has $(wildcard assets/*) $(SCREEN_HAS
 	PYTHONPATH=$(PYTHONPATH) $(HASC) $(HASC_FLAGS) "$(abspath $(MAIN_HAS))" -o "$(abspath $(ASM_SOURCE))"
 
 compile: $(ASM_SOURCE) $(SCREEN_HAS) $(SCREEN_CODE_HAS) $(SCREEN_DISPATCH_HAS) $(SCREEN_MAIN) $(SCREEN_BOB_CATALOG_HAS)
-assemble: $(MAIN_OBJ) $(SCREEN_OBJS) $(SCREEN_CODE_OBJS) $(SCREEN_DISPATCH_OBJ) $(SCREEN_MAIN_OBJ) $(SCREEN_RUNTIME_OBJ) $(SCREEN_BOB_ANIM_OBJ) $(SCREEN_BOB_MGR_OBJ) $(SCREEN_BOB_CATALOG_OBJ) $(SCREEN_EMPTY_MGR_OBJ)
+assemble: $(MAIN_OBJ) $(SCREEN_OBJS) $(SCREEN_CODE_OBJS) $(SCREEN_DISPATCH_OBJ) $(SCREEN_MAIN_OBJ) $(SCREEN_RUNTIME_OBJ) $(SCREEN_SSCR_OBJ) $(SCREEN_BOB_ANIM_OBJ) $(SCREEN_BOB_MGR_OBJ) $(SCREEN_BOB_CATALOG_OBJ) $(SCREEN_EMPTY_MGR_OBJ)
 link: $(EXE_FILE)
 
 clean:
@@ -183,9 +219,10 @@ help:
 	@echo "Targets: all (default), compile, assemble, link, adf, clean, help"
 	@echo "MAIN_HAS=$(MAIN_HAS)  HAS_ROOT=$(HAS_ROOT)"
 	@echo "ADF: prefer RozGEfAC Run → Run in Emulator (kill-and-relaunch)"
-	@echo "Screens: *.scr and assets/*.scr export to $(BUILD_DIR)/screens; companions <name>.has hold init/action/destroy"
+	@echo "Screens: *.scr, *.sscr, assets/*.scr, and assets/*.sscr export to $(BUILD_DIR)/screens; companions <name>.has hold init/action/destroy"
 	@echo "screen_main.has manages the current screen; screen_dispatch.has is generated"
-	@echo "Link tilemap.s with screen_runtime.has (the stock Makefile adds it when *.scr exist)."
-	@echo "Link bob.s, bob_animation.s, bob_manager.has, and bob_catalog.has when a .scr places a BOB or ANIM."
-	@echo "Link empty_manager.has and str.s when a .scr places an EMPTY rectangle."
+	@echo "Link tilemap.s with screen_runtime.has (the stock Makefile adds it when a screen file exists)."
+	@echo "Link sscr_runtime.has, tilemap.s, and blitter.s when a .sscr exists."
+	@echo "Link bob.s, bob_animation.s, bob_manager.has, and bob_catalog.has when a .scr places a BOB or ANIM, or when a .sscr exists."
+	@echo "Link empty_manager.has and str.s when a screen places an EMPTY rectangle."
 	@echo "Rebuild generated screen HAS when assets/*.anim clips change."

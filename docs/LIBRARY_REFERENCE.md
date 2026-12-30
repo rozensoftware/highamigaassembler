@@ -21,6 +21,7 @@ Libraries with dedicated documentation are listed first; libraries documented he
 | `sprite.s`        | Hardware DMA sprites (8 slots)            | [SPRITE_TOOLS_OVERVIEW.md](SPRITE_TOOLS_OVERVIEW.md) + this file |
 | `bob.s`           | Blitter Objects (software sprites)        | this file                                            |
 | `runtime/bob_manager.has` | Named BOB ids, find/move/spawn/draw, animation slots | this file                                            |
+| `runtime/sscr_runtime.has` | Scrolling `.sscr` map, camera, and fine-scroll present | this file + [SSCR_FILE.md](SSCR_FILE.md) |
 | `runtime/empty_manager.has` | Named Empty rectangles, find/active/hit by id | this file                                            |
 | `textbob.s`       | Bake font text into BOB handles           | this file (Text BOBs)                                |
 | `tilemap.s`       | Opaque + colour-0 cookie-cut tile blit for `#import` tilesets/maps | this file + [DEVELOPERS_GUIDE.md](DEVELOPERS_GUIDE.md#guide-multi-layer-tiled-maps) |
@@ -959,24 +960,23 @@ extern func PasteBackground(handle: int, x: int, y: int) -> void;
 call PasteBackground(bob, old_x, old_y);
 ```
 
-### Lores-clipped paste / background (`PasteBobClipped`, `GetBobBackgroundClipped`, `PasteBackgroundClipped`)
+### Clipped paste / background (`PasteBobClipped`, `GetBobBackgroundClipped`, `PasteBackgroundClipped`)
 
-Horizontally clipped BOB helpers for **mode 0** (320×256 lores) only. Same stack ABI as the unclipped trio. Silent no-op when `gfx_current_mode != 0` (never fall through to unclipped `DrawBob`). No Y clip. `CreateBob` background buffer size is unchanged.
+Clipped BOB helpers for **mode 0** and **mode 1**. Same stack ABI as the unclipped trio. Silent no-op when the mode is not 0 or 1 (never fall through to unclipped `DrawBob`). The clip width is the current playfield row: 320 or 640, or the wide scrolling-screen buffer after `SscrBegin`. Height is 256. `CreateBob` background buffer size is unchanged.
 
 | Rule | Detail |
 |------|--------|
-| Screen W | 320; `bob_w` from handle `+18` |
-| Fully off | `x+bob_w <= 0` or `x >= 320` → no-op |
-| Visible X | `draw_x = max(x,0)`; `src_px = draw_x - x`; visible ends at `min(x+bob_w, 320)` |
+| Screen W | `gfx_pf_bpr * 8`; `bob_w` from handle `+18` |
+| Fully off | `x+bob_w <= 0` or `x >= width`, or `y+height <= 0` or `y >= 256` → no-op |
+| Visible X | `draw_x = max(x,0)`; `src_px = draw_x - x`; visible ends at `min(x+bob_w, width)` |
+| Visible Y | `draw_y = max(y,0)`; skip source rows above the top; stop at row 256 |
 | `PasteBobClipped` | Word-chunk source window; `AMOD`/`BMOD` skip clipped source words. Fractional left crops use descending DMA with a left shift, not just a first-word mask. Right crops clear outgoing A-shifter carry to prevent stray pixels in the next plane row. `mode` 0 opaque / 1 masked |
-| Clipped background | Only if handle has bg (flag bit0). Word-aligned window at `align_x = draw_x&~15` covering visible words (+ one shift spill word if `draw_x&15` and still on-screen). Dense-packed at `bg_ptr+4`. Identical `(x,y)` for get/paste |
+| Clipped background | Only if handle has bg (flag bit0). Word-aligned window at `align_x = draw_x&~15` covering visible words (+ one shift spill word if `draw_x&15` and still on-screen). Dense-packed at `bg_ptr+4`. A Y clip packs only the visible rows. Identical `(x,y)` for get/paste |
 
-Keep the complete BOB height inside the display (`y >= 0`, `y + height <= 256`);
-these helpers clip horizontally only. Reserve HUD rows in the game's spawn and
-movement bounds. Save and restore backgrounds even during partial edge entry
-and exit, using separate BOB instances and previous coordinates per screen
-buffer. For smooth shifted art, retain the importer's trailing zero data/mask
-word; the paste width remains the descriptor's word count.
+Save and restore backgrounds even during partial edge entry and exit, using
+separate BOB instances and previous coordinates per screen buffer. For smooth
+shifted art, retain the importer's trailing zero data/mask word; the paste
+width remains the descriptor's word count.
 
 ```has
 extern func PasteBobClipped(handle: int, x: int, y: int, mode: int) -> void;
@@ -1063,11 +1063,12 @@ those pointers.
 | `BobGetX(id)` / `BobGetY(id)` / `BobSetVisible(id, visible)` | Read the Spot position or change visibility |
 | `BobSetSpot(id, kind, custom_x, custom_y)` | Set Spot kind `0` tl, `1` tr, `2` bl, `3` br, `4` center, `5` custom |
 | `BobSpotX(handle, kind, custom_x, custom_y)` / `BobSpotY(...)` | Resolve a Spot to pixels from the current visible frame size |
-| `PasteBobSpot(handle, x, y, mode, spot_x, spot_y)` | Paste so `(spot_x, spot_y)` lands on `(x, y)`. Skips a negative top-left |
+| `PasteBobSpot(handle, x, y, mode, spot_x, spot_y)` | Paste so `(spot_x, spot_y)` lands on `(x, y)`. Clips the part that crosses the current buffer edge |
 | `BobInstantiate(prefab_name, x, y)` | Spawn from a prefab name with a unique instance name |
 | `BobInstantiateAs(prefab_name, instance_name, x, y)` | Spawn with the caller's instance name |
 | `BobDestroy(id)` | Destroy a spawned BOB or a registered animation and free the slot |
 | `BobDrawVisible()` | Advance every animation slot with `AnimateBob`, then paste visible managed BOBs with `PasteBobSpot`, lowest priority first |
+| `BobPasteView(origin_x, origin_y, view_w)` | Paste visible managed BOBs as if the view origin is `(origin_x, origin_y)`. Clips a blit that crosses the `view_w` by 256 buffer |
 
 Generated `bob_catalog.has` exports `BobCatalogRegister()`, which calls
 `BobRegisterPrefab` for each linked `#import bob` label and atlas frame.
@@ -1107,13 +1108,33 @@ backdrop, then `EmptyRegister` for each `EMPTY` in file order.
 
 ---
 
+## sscr_runtime.has — Scrolling screens
+
+[`runtime/sscr_runtime.has`](../runtime/sscr_runtime.has) shows one `.sscr` map.
+It bakes tiles into a Chip world buffer, copies the camera window into a wide
+display buffer, and fine-scrolls with an early data fetch. Direction calls move
+by the document speed and clamp at the map edge. `SscrPresent()` redraws the
+hidden display buffer. After `TakeSystem()`, `a5` stays CUSTOM. See
+[SSCR_FILE.md](SSCR_FILE.md).
+
+| Call | Result |
+|------|--------|
+| `SscrShow(...)` | Set mode, bake the world, camera `(0,0)` |
+| `SscrScrollLeft()` / `SscrScrollRight()` / `SscrScrollUp()` / `SscrScrollDown()` | Move by `SCROLL` pixels and clamp |
+| `SscrCenterOn(x, y)` | Center the view on a map pixel and clamp |
+| `SscrCameraX()` / `SscrCameraY()` / `SscrSpeed()` | Current camera and speed |
+| `SscrPresent()` | Copy the window, paste objects in view space, set fine scroll |
+| `SscrRelease()` | Restore stock screen buffers and fetch |
+
+---
+
 ## tilemap.s — Tiled map blit
 
-Blitter copy of `#import tileset` planar tiles into a mode **0** (320×256)
-interleaved playfield. Opaque (`$09F0`) and colour-index-0 cookie-cut (`$0FCA`)
-paths are provided. Mode **1** (640×256) is BOB-only — these routines return `-1`
-if `gfx_current_mode != 0`. Requires `a5 = CUSTOM` (after `TakeSystem()`).
-Auto-linked when any of the symbols below are declared `extern`.
+Blitter copy of `#import tileset` planar tiles into a mode **0** (320×256) or
+mode **1** (640×256) interleaved playfield. Opaque (`$09F0`) and colour-index-0
+cookie-cut (`$0FCA`) paths are provided. HAM6 and dual playfield return `-1`.
+`dest_bpr` is the caller's bytes per plane row. Requires `a5 = CUSTOM` (after
+`TakeSystem()`). Auto-linked when any of the symbols below are declared `extern`.
 
 Import / layout guide: [DEVELOPERS_GUIDE.md](DEVELOPERS_GUIDE.md#guide-multi-layer-tiled-maps).
 
@@ -1121,12 +1142,12 @@ Import / layout guide: [DEVELOPERS_GUIDE.md](DEVELOPERS_GUIDE.md#guide-multi-lay
 
 | Rule | Detail |
 |------|--------|
-| Screen mode | Mode 0 only (`SetGraphicsMode(0)`) |
+| Screen mode | Mode 0 or mode 1 (`SetGraphicsMode(0)` or `SetGraphicsMode(1)`) |
 | Tile width for blit | **16 or 32** (`tile_w=8` imports but cannot use these blitters) |
 | X origin | Multiple of **16** |
 | Index size | Word indices (`index_size=w`, default). Byte maps are not read by this lib |
-| Dest stride | `dest_bpr` = bytes per plane row (**40** in mode 0) |
-| Planes | Match the tileset import (`1..5`) |
+| Dest stride | `dest_bpr` = bytes per plane row (stock lores **40**, stock hires **80**) |
+| Planes | Match the tileset import (`1..5` lores, `1..4` hires) |
 | Trans scratch | Cookie-cut builds a chip mask ≤ **640** bytes (`tile_h × planes × tile_w/8`; max 32×32×5) |
 
 ### Map layouts

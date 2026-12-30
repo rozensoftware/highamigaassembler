@@ -1,6 +1,6 @@
 # Preview exported .scr screens.
 # Default `make` shows color_lores.scr. `make picture` shows picture_hires.scr.
-# `make maze` shows maze_lores.scr.
+# `make maze` shows maze_lores.scr. `make scroll` shows scroll_lores.sscr.
 
 .SUFFIXES:
 
@@ -18,6 +18,9 @@ endif
 PYTHONPATH := $(PROJ_ROOT)
 HASC := $(PYTHON) -m hasc.cli
 SCR_EXPORT := $(PYTHON) $(PROJ_ROOT)/tools/scr_export.py
+SSCR_EXPORT := $(PYTHON) $(PROJ_ROOT)/tools/sscr_export.py
+SSCR_RUNTIME_HAS := $(PROJ_ROOT)/runtime/sscr_runtime.has
+BOB_MANAGER_HAS := $(PROJ_ROOT)/runtime/bob_manager.has
 VASM := vasmm68k_mot
 VLINK := vlink
 VASM_FLAGS := -m68000 -Fhunk -kick1hunks -I$(LIB_DIR)
@@ -32,13 +35,15 @@ PICTURE_HAS := $(SCREEN_DIR)/picture_hires.has
 MAZE_HAS := $(SCREEN_DIR)/maze_lores.has
 RUNTIME_OBJ := $(BUILD_DIR)/screen_runtime.o
 
-.PHONY: all picture maze clean export
+.PHONY: all picture maze scroll clean export
 
 all: $(BUILD_DIR)/preview_color.exe
 
 picture: $(BUILD_DIR)/preview_picture.exe
 
 maze: $(BUILD_DIR)/preview_maze.exe
+
+scroll: $(BUILD_DIR)/preview_scroll.exe
 
 export: $(COLOR_HAS) $(PICTURE_HAS) $(MAZE_HAS)
 
@@ -88,6 +93,32 @@ $(BUILD_DIR)/preview_picture.exe: $(BUILD_DIR)/preview_picture.o $(BUILD_DIR)/pi
 	$(VLINK) $(VLINK_FLAGS) $^ -o $@
 
 $(BUILD_DIR)/preview_maze.exe: $(BUILD_DIR)/preview_maze.o $(BUILD_DIR)/maze_lores.o $(RUNTIME_OBJ) $(LIB_OBJS)
+	$(VLINK) $(VLINK_FLAGS) $^ -o $@
+
+SCROLL_HAS := $(SCREEN_DIR)/scroll_lores.has
+SCROLL_LIBS := takeover sprite helpers keyboard input copper tilemap bob bob_animation heap str
+SCROLL_LIB_OBJS := $(SCROLL_LIBS:%=$(BUILD_DIR)/%.o) $(BUILD_DIR)/graphics_scroll.o
+SCROLL_VASM_FLAGS := $(VASM_FLAGS) -D DISABLE_640x256=1 -D DISABLE_HAM=1 -D DISABLE_DUALPF=1
+
+$(SCROLL_HAS): scroll_lores.sscr assets/maze_tiles.png $(PROJ_ROOT)/tools/sscr_export.py | $(BUILD_DIR)
+	PYTHONPATH="$(PYTHONPATH)" $(SSCR_EXPORT) scroll_lores.sscr -o $@
+
+$(BUILD_DIR)/preview_scroll.s: preview_scroll.has | $(BUILD_DIR)
+	PYTHONPATH="$(PYTHONPATH)" $(HASC) preview_scroll.has -o $@ --asset-outdir $(BUILD_DIR)/gen
+
+$(BUILD_DIR)/scroll_lores.s: $(SCROLL_HAS) | $(BUILD_DIR)
+	PYTHONPATH="$(PYTHONPATH)" $(HASC) $(SCROLL_HAS) -o $@ --asset-outdir $(BUILD_DIR)/gen
+
+$(BUILD_DIR)/sscr_runtime.s: $(SSCR_RUNTIME_HAS) | $(BUILD_DIR)
+	PYTHONPATH="$(PYTHONPATH)" $(HASC) $(SSCR_RUNTIME_HAS) -o $@ --asset-outdir $(BUILD_DIR)/gen
+
+$(BUILD_DIR)/bob_manager.s: $(BOB_MANAGER_HAS) | $(BUILD_DIR)
+	PYTHONPATH="$(PYTHONPATH)" $(HASC) $(BOB_MANAGER_HAS) -o $@ --asset-outdir $(BUILD_DIR)/gen
+
+$(BUILD_DIR)/graphics_scroll.o: $(LIB_DIR)/graphics.s | $(BUILD_DIR)
+	$(VASM) $(SCROLL_VASM_FLAGS) -o $@ $<
+
+$(BUILD_DIR)/preview_scroll.exe: $(BUILD_DIR)/preview_scroll.o $(BUILD_DIR)/scroll_lores.o $(BUILD_DIR)/sscr_runtime.o $(BUILD_DIR)/bob_manager.o $(SCROLL_LIB_OBJS)
 	$(VLINK) $(VLINK_FLAGS) $^ -o $@
 
 clean:

@@ -32,6 +32,9 @@ to select it. When the tileset `#import` uses `palette=game`, the
 preview quantizes BOB and tile pixels to that shared palette. Placed animations play on the canvas at 50 Hz while
 **Show Animation** is checked. Uncheck it to stop the clips and keep the
 current frame still while editing.
+**First screen** marks the screen shown when the game starts. Only one
+`.scr` or `.sscr` can have that tick; checking it clears the tick on every
+other screen.
 The editor selects one tile, one placed BOB, animation, or Empty, or nothing,
 and shows that choice as **Selected:**…. A canvas click paints a tile only while a
 tile or erase is selected. Left-clicking a placed object selects it and clears
@@ -105,6 +108,10 @@ Rules:
 - `SCREEN` is a HAS identifier. The exporter emits `scr_<name>_show`.
 - `FORMAT` is `1`, `2`, or `3`.
 - `MODE` is `320x256x32` (`SetGraphicsMode(0)`) or `640x256x16` (`SetGraphicsMode(1)`).
+- Optional `FIRST` is `yes` or `no`. The default is `no`. `FIRST yes` marks the
+  screen that `ScreenStart()` shows. Only one `.scr` or `.sscr` in the project
+  may be `FIRST yes`. When no screen is marked, the start screen is the first
+  sorted screen name.
 - `BACKGROUND` is `COLOR` with a color-register index, or `IMAGE`
   with a PNG/IFF path relative to the `.scr` file. The index is `0..31` for
   `320x256x32` and `0..15` for `640x256x16`. Empty maze cells and a solid
@@ -147,7 +154,7 @@ TILE 16
 
 Format 2 requires `TILESET`, `TILE`, and `MAP` together.
 
-- `MODE` must be `320x256x32`. Tile drawing uses `BlitTile` in mode 0 only.
+- `MODE` must be `320x256x32`. A one-screen `.scr` maze stays lores. `BlitTile` itself also stamps mode 1 tiles; scrolling maps use [SSCR_FILE.md](SSCR_FILE.md).
 - `BACKGROUND` must be `COLOR`. Combining a full-screen picture palette with a
   tileset palette is later work.
 - `TILE` is `16` or `32`. The map is exactly `320/TILE` by `256/TILE`
@@ -212,7 +219,8 @@ records come before `MAP`.
 - `OPAQUE yes` uses paste mode `0`. `OPAQUE no` cookie-cuts with the mask.
 - Show resolves the Spot with `BobSpotX` / `BobSpotY` and draws with
   `PasteBobSpot(handle, x, y, mode, spot_x, spot_y)`. `PasteBob` itself still
-  takes a top-left corner.
+  takes a top-left corner. `PasteBobSpot` clips a graphic that crosses the
+  screen edge, so the on-screen part stays visible.
 - Omitted `VISIBLE`, `PRIORITY`, `OPAQUE`, and `SPOT` default to `yes`, `0`,
   `no`, and `tl`.
 - Each `ANIM` line places one clip copy. The instance name is a HAS identifier
@@ -402,7 +410,8 @@ The game `main` module owns:
 
 `screen_main.has` owns the current screen:
 
-- `ScreenStart()` calls `init` of the first screen
+- `ScreenStart()` calls `init` of the screen marked `FIRST yes`, or of the
+  first sorted screen name when no screen is marked
 - `ScreenFrame()` calls `action` of the current screen; a positive return
   destroys the current screen and inits the requested one
 - `ScreenStop()` calls `destroy` of the current screen
@@ -473,10 +482,12 @@ buffers are not reserved. A lores project defines `DISABLE_640x256`,
 the active playfield. Opening an older project infers the mode from its `.scr`
 files. A project that already mixes both playfields keeps both buffers and
 still drops HAM6 and dual playfield.
-The stock Makefile exports every `*.scr` and `assets/*.scr`, writes a missing
-companion `<name>.has`, generates `screen_dispatch.has`, compiles the generated
-HAS, companions, `screen_main.has`, the dispatcher, and `screen_runtime.has`
-from the HAS root, and links those objects with `main`. Library objects depend
+The stock Makefile exports every `*.scr`, `*.sscr`, `assets/*.scr`, and
+`assets/*.sscr`, writes a missing companion `<name>.has`, generates
+`screen_dispatch.has`, compiles the generated HAS, companions, `screen_main.has`,
+the dispatcher, and `screen_runtime.has` from the HAS root, and links those
+objects with `main`. A `.sscr` also compiles `sscr_runtime.has` and links
+`tilemap`, `blitter`, and the BOB stack. Library objects depend
 on `rozgefac.mk`, so a regenerated flag set rebuilds `graphics.o`. An older
 project Makefile needs `make clean` after that first regenerate, unless its
 library rule already depends on `rozgefac.mk`. `rozgefac.mk` supplies
@@ -493,8 +504,9 @@ projects keep their own Makefile; add the same export, companion, dispatch,
 catalog, compile, and link rules if that Makefile still builds only `MAIN_HAS`
 or only generated screen HAS. An older Makefile also needs the Empty compile
 and `str.s` link rules when a `.scr` places an `EMPTY`. Existing `main.has` files need one `HeapInit()`
-after `TakeSystem()`. Keep screen file stems unique across the project root
-and `assets/`. The Makefile compiles the companion HAS that sits next to each
-`.scr`; the generated dispatcher uses the `SCREEN` name for
-`scr_<name>_init/action/destroy` and `SCR_ID_<name>`, then
-`scr_<name>_release`. Animated screens also export `scr_<name>_animate`.
+after `TakeSystem()`. Keep screen file stems and screen names unique across
+`.scr` and `.sscr` in the project root and `assets/`. The Makefile compiles the
+companion HAS that sits next to each `.scr` or `.sscr`; the generated dispatcher
+uses the `SCREEN` or `SSCR` name for `scr_<name>_init/action/destroy` and
+`SCR_ID_<name>`, then `scr_<name>_release`. Animated screens and every scrolling
+screen also export `scr_<name>_animate`. See [SSCR_FILE.md](SSCR_FILE.md).

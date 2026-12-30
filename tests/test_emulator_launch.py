@@ -39,10 +39,26 @@ def test_build_fs_uae_argv_includes_model_kickstart_adf(tmp_path: Path):
     assert f"--kickstart_file={kick}" in argv
     assert f"--floppy_drive_0={adf}" in argv
     assert "--fullscreen=0" in argv
+    assert "--chip_memory=2048" in argv
+    assert "--slow_memory=0" in argv
+    assert "--fast_memory=0" in argv
     assert "--joystick_port_0=mouse" in argv
     assert "--joystick_port_1=keyboard" in argv
     assert "--foo=1" in argv
     assert "--bar" in argv
+
+    argv_mem = build_fs_uae_argv(
+        fs_uae=fs,
+        kickstart=kick,
+        adf=adf,
+        model="A600",
+        chip_memory_kb=2048,
+        slow_memory_kb=512,
+        fast_memory_kb=4096,
+    )
+    assert "--chip_memory=2048" in argv_mem
+    assert "--slow_memory=512" in argv_mem
+    assert "--fast_memory=4096" in argv_mem
 
     argv_off = build_fs_uae_argv(
         fs_uae=fs,
@@ -79,6 +95,9 @@ def test_build_winuae_argv_writes_config_and_uses_dash_f(tmp_path: Path):
     assert f"floppy0={adf.resolve()}" in text
     assert "chipset_compatible=A600" in text
     assert "cpu_model=68000" in text
+    assert "chipmem_size=4" in text
+    assert "bogomem_size=0" in text
+    assert "fastmem_size=0" in text
     assert "joyport0=mouse" in text
     assert "joyport1=kbd2" in text
 
@@ -93,6 +112,21 @@ def test_winuae_config_presets_by_model():
     a500 = build_winuae_config_text(kickstart=kick, adf=adf, model="A500")
     assert "chipset=ocs" in a500
     assert "chipmem_size=1" in a500
+    custom = build_winuae_config_text(
+        kickstart=kick,
+        adf=adf,
+        model="A600",
+        chip_memory_kb=2048,
+        slow_memory_kb=512,
+        fast_memory_kb=2048,
+    )
+    assert "chipmem_size=4" in custom
+    assert "bogomem_size=2" in custom
+    assert "fastmem_size=2" in custom
+    chip256 = build_winuae_config_text(
+        kickstart=kick, adf=adf, model="A600", chip_memory_kb=256
+    )
+    assert "chipmem_size=0" in chip256
     no_joy = build_winuae_config_text(
         kickstart=kick, adf=adf, model="A600", keyboard_joystick=False
     )
@@ -117,11 +151,17 @@ def test_build_emulator_argv_selects_backend(tmp_path: Path):
             emulator_fs_uae=str(fs),
             emulator_kickstart=str(kick),
             emulator_amiga_model="A600",
+            emulator_chip_memory_kb=2048,
+            emulator_slow_memory_kb=512,
+            emulator_fast_memory_kb=1024,
         ),
         adf,
     )
     assert fs_argv[0] == str(fs)
     assert any(a.startswith("--amiga_model=") for a in fs_argv)
+    assert "--chip_memory=2048" in fs_argv
+    assert "--slow_memory=512" in fs_argv
+    assert "--fast_memory=1024" in fs_argv
 
     win_argv = build_emulator_argv(
         IdeSettings(
@@ -129,11 +169,18 @@ def test_build_emulator_argv_selects_backend(tmp_path: Path):
             emulator_winuae=str(winuae),
             emulator_kickstart=str(kick),
             emulator_amiga_model="A600",
+            emulator_chip_memory_kb=2048,
+            emulator_slow_memory_kb=512,
+            emulator_fast_memory_kb=1024,
         ),
         adf,
     )
     assert win_argv[0] == str(winuae)
     assert win_argv[1] == "-f"
+    win_text = winuae_config_path_for_adf(adf).read_text(encoding="utf-8")
+    assert "chipmem_size=4" in win_text
+    assert "bogomem_size=2" in win_text
+    assert "fastmem_size=1" in win_text
 
 
 def test_normalize_emulator_backend():
@@ -198,13 +245,50 @@ def test_ide_settings_emulator_fields_present():
         emulator_winuae="/usr/bin/winuae",
         emulator_kickstart="/roms/kick.rom",
         emulator_amiga_model="A500",
+        emulator_chip_memory_kb=512,
+        emulator_slow_memory_kb=512,
+        emulator_fast_memory_kb=1024,
         emulator_extra_args="--zoom=1",
     )
     assert cfg.emulator_backend == "winuae"
     assert cfg.emulator_fs_uae.endswith("fs-uae")
     assert cfg.emulator_winuae.endswith("winuae")
     assert cfg.emulator_amiga_model == "A500"
+    assert cfg.emulator_chip_memory_kb == 512
+    assert cfg.emulator_slow_memory_kb == 512
+    assert cfg.emulator_fast_memory_kb == 1024
     assert "zoom" in cfg.emulator_extra_args
+
+
+def test_preferences_dialog_roundtrips_emulator_memory():
+    import os
+    import sys
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+
+    from rozgefac.ui.preferences_dialog import PreferencesDialog
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    dlg = PreferencesDialog(
+        initial_ide=IdeSettings(
+            emulator_amiga_model="A600",
+            emulator_chip_memory_kb=2048,
+            emulator_slow_memory_kb=512,
+            emulator_fast_memory_kb=4096,
+        )
+    )
+    saved = dlg.ide_settings()
+    assert saved.emulator_chip_memory_kb == 2048
+    assert saved.emulator_slow_memory_kb == 512
+    assert saved.emulator_fast_memory_kb == 4096
+    dlg._model.setCurrentText("A1200")
+    assert dlg.ide_settings().emulator_chip_memory_kb == 2048
+    dlg._model.setCurrentText("A500")
+    assert dlg.ide_settings().emulator_chip_memory_kb == 512
+    dlg.close()
+    del app
 
 
 def test_find_project_exe_prefers_build_stem(tmp_path: Path):

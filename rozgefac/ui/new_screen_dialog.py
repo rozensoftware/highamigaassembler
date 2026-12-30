@@ -77,7 +77,12 @@ def screen_asset_path(project_root: Path, name: str) -> Path:
 
 def existing_screen_path(project_root: Path, name: str) -> Path | None:
     root = Path(project_root)
-    for candidate in (root / "assets" / f"{name}.scr", root / f"{name}.scr"):
+    for candidate in (
+        root / "assets" / f"{name}.scr",
+        root / f"{name}.scr",
+        root / "assets" / f"{name}.sscr",
+        root / f"{name}.sscr",
+    ):
         if candidate.is_file():
             return candidate
     return None
@@ -159,7 +164,10 @@ def write_configured_screen(
 
     ensure_assets_scaffold(project_root)
     dest = screen_asset_path(project_root, ident)
-    lines = [f"SCREEN {ident}", "FORMAT 1", f"MODE {mode}"]
+    from rozgefac.services.screen_first import new_screen_is_first
+
+    first = new_screen_is_first(project_root)
+    lines = [f"SCREEN {ident}", "FORMAT 1", f"MODE {mode}", f"FIRST {'yes' if first else 'no'}"]
 
     tileset = tileset_path.strip()
     if tileset and mode != MODE_LORES:

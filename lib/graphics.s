@@ -86,6 +86,15 @@ WAITBLIT:MACRO
     XDEF ClearPlayfield
     XDEF FillPlayfield
     XDEF ScrollHorizontalScreen
+    XDEF gfx_pf_bpr
+    XDEF gfx_pf_row_bytes
+    XDEF gfx_pf_planes
+    XDEF gfx_sscr_active
+    XDEF FillInterleaved
+    XDEF CopyInterleavedWindow
+    XDEF SscrBegin
+    XDEF SscrEnd
+    XDEF SscrSetFine
     XDEF gfx_sprcop_dualpf
     XDEF gfx_active_playfield
     XDEF gfx_font_ptr
@@ -1163,6 +1172,13 @@ BlitScreenRect:
 ; -----------------------------------------------------------------------------
 GetScreenBufferId:
     move.l gfx_current_screen_ptr,d0
+    tst.w gfx_sscr_active
+    beq.s .gsb_stock
+    cmp.l gfx_sscr_buf2,d0
+    beq .gsb_one
+    moveq #0,d0
+    rts
+.gsb_stock:
     move.w gfx_current_mode,d1
     cmp.w #1,d1
     beq .gsb_hires
@@ -1533,6 +1549,16 @@ SwapScreen:
     link a6,#0
     movem.l a0,-(sp)
     move.l gfx_current_screen_ptr,a0
+    tst.w gfx_sscr_active
+    beq.s .swap_stock
+    cmp.l gfx_sscr_buf1,a0
+    beq.s .swap_sscr2
+    move.l gfx_sscr_buf1,gfx_current_screen_ptr
+    bra .after_swap
+.swap_sscr2:
+    move.l gfx_sscr_buf2,gfx_current_screen_ptr
+    bra .after_swap
+.swap_stock:
     move.w gfx_current_mode,d0
     cmp.w #1,d0
     beq .swap_hires
@@ -1597,6 +1623,15 @@ UpdateCopperList:
     link a6,#0
     movem.l d7,-(sp)
     jsr UpdateSpritePointers
+    tst.w gfx_sscr_active
+    beq.s .u_stock
+    jsr gfx_sscr_apply_fetch
+    move.w gfx_current_mode,d7
+    cmp.w #1,d7
+    beq .u_hires
+    jsr gfx_prepare_copperlist_interleaved
+    bra .u_done
+.u_stock:
     move.w gfx_current_mode,d7
     cmp.w #1,d7
     beq .u_hires
@@ -1682,6 +1717,10 @@ _SetGraphicsMode:
     move.w #$0C00,BPLCON3(a5)                ; Default ECS/AGA compatibility state
     move.w #$0011,BPLCON4(a5)                ; Default sprite/bitplane bank mapping
     move.w #0,gfx_current_mode              ; Set mode to 320x256x32
+    move.w #40,gfx_pf_bpr
+    move.w #200,gfx_pf_row_bytes
+    move.w #5,gfx_pf_planes
+    move.w #0,gfx_sscr_active
     lea gfx_screen1,a0                      ; Load gfx_screen1 address
     move.l a0,gfx_current_screen_ptr        ; Set initial screen
     move.w #%0101001000000000,BPLCON0(a5)   ; 5 bitplanes + color
@@ -1713,6 +1752,10 @@ _SetGraphicsMode:
     move.w #$0C00,BPLCON3(a5)                ; Default ECS/AGA compatibility state
     move.w #$0011,BPLCON4(a5)                ; Default sprite/bitplane bank mapping
     move.w #1,gfx_current_mode              ; Set hires mode
+    move.w #80,gfx_pf_bpr
+    move.w #320,gfx_pf_row_bytes
+    move.w #4,gfx_pf_planes
+    move.w #0,gfx_sscr_active
     lea gfx_screen1_hires,a0                ; Load gfx_screen1_hires address
     move.l a0,gfx_current_screen_ptr        ; Set hires screen
     jsr gfx_clear_screen_hires              ; Clear screen
@@ -2122,6 +2165,12 @@ gfx_prepare_copperlist_interleaved:
     
     ; Update bitplane pointers
     move.l gfx_current_screen_ptr,a1
+    tst.w gfx_sscr_active
+    beq.s .gfx_lores_ptr
+    moveq #0,d2
+    move.w gfx_sscr_bploff,d2
+    adda.l d2,a1
+.gfx_lores_ptr:
     lea.l gfx_bplcop_lores,a2
     addq.l #2,a2
     moveq #0,d0
@@ -2135,7 +2184,9 @@ gfx_prepare_copperlist_interleaved:
     swap d2
     move.w d2,(a2)
     addq.l #4,a2
-    add.l #40,d1
+    moveq #0,d2
+    move.w gfx_pf_bpr,d2
+    add.l d2,d1
     addq.l #1,d0
     cmp.l #5,d0
     blt.s .gfx_bplloop_lineinterleaved
@@ -2153,6 +2204,12 @@ gfx_prepare_copperlist_hires_interleaved:
     
     ; Update bitplane pointers
     move.l gfx_current_screen_ptr,a1
+    tst.w gfx_sscr_active
+    beq.s .gfx_hires_ptr
+    moveq #0,d2
+    move.w gfx_sscr_bploff,d2
+    adda.l d2,a1
+.gfx_hires_ptr:
     lea.l gfx_bplcop_hires,a2
     addq.l #2,a2
     moveq #0,d0
@@ -2166,7 +2223,9 @@ gfx_prepare_copperlist_hires_interleaved:
     swap d2
     move.w d2,(a2)
     addq.l #4,a2
-    add.l #80,d0
+    moveq #0,d2
+    move.w gfx_pf_bpr,d2
+    add.l d2,d0
     dbra d1,.gfx_bplloop_hires_interleaved
     
     ; Update sprite pointers in copper list via sprite runtime helper
@@ -3678,6 +3737,342 @@ Scroll:
     SECTION graphics_data,DATA
     CNOP 0,4
 
+; Apply the early data fetch, wide-buffer modulo, and BPLCON1 delay.
+; Lores fetch is the 320-pixel view plus one word (42 bytes) from DDFSTRT=$30.
+; Hires fetch is the 640-pixel view plus two words (84 bytes) from DDFSTRT=$34.
+; The display buffer is wider than the fetch so a left pad and the fine-scroll
+; margin both stay inside the allocation. Modulo is buffer row minus fetch bytes.
+gfx_sscr_apply_fetch:
+    movem.l d0-d2,-(sp)
+    move.w gfx_pf_bpr,d0
+    mulu.w gfx_pf_planes,d0
+    move.w gfx_current_mode,d1
+    cmp.w #1,d1
+    beq.s .sscr_hires_fetch
+    move.w #$0030,DDFSTRT(a5)
+    move.w #42,d1
+    bra.s .sscr_mod
+.sscr_hires_fetch:
+    move.w #$0034,DDFSTRT(a5)
+    move.w #84,d1
+.sscr_mod:
+    sub.w d1,d0
+    move.w d0,BPL1MOD(a5)
+    move.w d0,BPL2MOD(a5)
+    move.w gfx_sscr_delay,d0
+    and.w #15,d0
+    move.w d0,d1
+    lsl.w #4,d1
+    or.w d1,d0
+    move.w d0,BPLCON1(a5)
+    move.w d0,gfx_bplcon1_shadow
+    movem.l (sp)+,d0-d2
+    rts
+
+; FillInterleaved(dest, width_px, height, planes, index) -> 0/-1
+; width_px must be a multiple of 16. Index 0 clears the interleaved block.
+FillInterleaved:
+    link a6,#-8
+    movem.l d1-d7/a0-a2,-(sp)
+    lea CUSTOM,a5
+    move.l 8(a6),a0
+    move.l 12(a6),d1
+    move.l 16(a6),d2
+    move.l 20(a6),d3
+    move.l 24(a6),d4
+    cmpa.l #0,a0
+    beq .fi_fail
+    tst.l d1
+    ble .fi_fail
+    tst.l d2
+    ble .fi_fail
+    tst.l d3
+    ble .fi_fail
+    cmp.l #5,d3
+    bgt .fi_fail
+    move.w d1,d0
+    and.w #15,d0
+    bne .fi_fail
+    lsr.w #3,d1
+    move.w d1,-2(a6)                ; plane bpr
+    move.w d2,-4(a6)
+    move.w d3,-6(a6)
+    moveq #0,d5
+.fi_plane:
+    move.w -6(a6),d0
+    cmp.w d0,d5
+    bge .fi_ok
+    moveq #0,d7                     ; byte offset of this strip
+.fi_strip:
+    move.w -2(a6),d6
+    sub.w d7,d6                     ; bytes left in this plane row
+    ble .fi_next_plane
+    cmp.w #128,d6
+    ble.s .fi_width_ok
+    move.w #128,d6                  ; blitter width max is 64 words
+.fi_width_ok:
+    move.l a0,a1
+    move.w d5,d0
+    mulu.w -2(a6),d0
+    adda.l d0,a1
+    adda.w d7,a1
+    WAITBLIT
+    move.l a1,BLTDPT(a5)
+    move.w -2(a6),d0
+    mulu.w -6(a6),d0
+    sub.w d6,d0
+    move.w d0,BLTDMOD(a5)
+    move.w #0,BLTCON1(a5)
+    move.w #$0100,d0
+    btst d5,d4
+    beq.s .fi_con
+    move.w #$01FF,d0
+.fi_con:
+    move.w d0,BLTCON0(a5)
+    move.w -4(a6),d0
+    lsl.w #6,d0
+    move.w d6,d1
+    lsr.w #1,d1
+    and.w #63,d1                    ; 64 words encodes as 0
+    or.w d1,d0
+    move.w d0,BLTSIZE(a5)
+    WAITBLIT
+    add.w d6,d7
+    bra.s .fi_strip
+.fi_next_plane:
+    addq.w #1,d5
+    bra .fi_plane
+.fi_ok:
+    moveq #0,d0
+    bra.s .fi_done
+.fi_fail:
+    moveq #-1,d0
+.fi_done:
+    movem.l (sp)+,d1-d7/a0-a2
+    unlk a6
+    rts
+
+; CopyInterleavedWindow(src, dst, src_bpr, dst_bpr, planes, src_x, src_y, width_px, height, dst_x)
+; Copies one camera window, one plane at a time. src_x, dst_x, and width_px are multiples of 16.
+CopyInterleavedWindow:
+    link a6,#-18
+    movem.l d1-d7/a0-a3,-(sp)
+    lea CUSTOM,a5
+    move.l 8(a6),a2
+    move.l 12(a6),a3
+    cmpa.l #0,a2
+    beq .ciw_fail
+    cmpa.l #0,a3
+    beq .ciw_fail
+    move.l 16(a6),d0
+    move.w d0,-2(a6)                ; src_bpr
+    move.l 20(a6),d0
+    move.w d0,-4(a6)                ; dst_bpr
+    move.l 24(a6),d0
+    move.w d0,-6(a6)                ; planes
+    tst.w -6(a6)
+    ble .ciw_fail
+    move.l 28(a6),d6                ; src_x
+    move.w d6,d0
+    and.w #15,d0
+    bne .ciw_fail
+    lsr.w #3,d6                     ; src byte x
+    move.l 44(a6),d0                ; dst_x
+    move.w d0,d1
+    and.w #15,d1
+    bne .ciw_fail
+    lsr.w #3,d0
+    move.w d0,-12(a6)               ; dst byte x
+    move.l 36(a6),d7                ; width_px
+    move.w d7,d0
+    and.w #15,d0
+    bne .ciw_fail
+    lsr.w #3,d7                     ; width bytes
+    tst.w d7
+    ble .ciw_fail
+    cmp.w #128,d7                   ; blitter width max is 64 words
+    bgt .ciw_fail
+    move.l 40(a6),d4                ; height
+    tst.l d4
+    ble .ciw_fail
+    cmp.l #1024,d4
+    bgt .ciw_fail
+    move.w -2(a6),d1
+    mulu.w -6(a6),d1
+    move.w d1,-8(a6)                ; source interleaved row bytes
+    move.w -4(a6),d1
+    mulu.w -6(a6),d1
+    move.w d1,-10(a6)               ; dest interleaved row bytes
+    move.w -12(a6),d0
+    cmp.w -4(a6),d0
+    bge .ciw_fail
+    moveq #0,d5
+.ciw_plane:
+    cmp.w -6(a6),d5
+    bge .ciw_ok
+    move.l a2,a0
+    move.l 32(a6),d0
+    mulu.w -8(a6),d0
+    adda.l d0,a0
+    move.w d5,d0
+    mulu.w -2(a6),d0
+    adda.l d0,a0
+    adda.w d6,a0
+
+    move.l a3,a1
+    move.w d5,d0
+    mulu.w -4(a6),d0
+    adda.l d0,a1
+    move.w -12(a6),d0
+    adda.w d0,a1
+
+    move.w -8(a6),d2
+    sub.w d7,d2                     ; source modulo
+    move.w -10(a6),d3
+    sub.w d7,d3                     ; dest modulo
+
+    WAITBLIT
+    move.l a0,BLTAPT(a5)
+    move.l a1,BLTDPT(a5)
+    move.w #$FFFF,BLTAFWM(a5)
+    move.w #$FFFF,BLTALWM(a5)
+    move.w #$09F0,BLTCON0(a5)
+    move.w #0,BLTCON1(a5)
+    move.w d2,BLTAMOD(a5)
+    move.w d3,BLTDMOD(a5)
+    move.w d4,d0
+    lsl.w #6,d0                     ; height 1024 encodes as 0
+    move.w d7,d1
+    lsr.w #1,d1
+    and.w #63,d1
+    or.w d1,d0
+    move.w d0,BLTSIZE(a5)
+    WAITBLIT
+    addq.w #1,d5
+    bra .ciw_plane
+.ciw_ok:
+    moveq #0,d0
+    bra.s .ciw_done
+.ciw_fail:
+    moveq #-1,d0
+.ciw_done:
+    movem.l (sp)+,d1-d7/a0-a3
+    unlk a6
+    rts
+
+; SscrBegin(buf1, buf2, bpr, planes) -> 0/-1
+; Switches drawing and copper to the wide scrolling display buffers.
+SscrBegin:
+    link a6,#0
+    movem.l d1-d2,-(sp)
+    move.l 8(a6),d1
+    move.l 12(a6),d2
+    tst.l d1
+    beq .sb_fail
+    tst.l d2
+    beq .sb_fail
+    move.l d1,gfx_sscr_buf1
+    move.l d2,gfx_sscr_buf2
+    move.l d1,gfx_current_screen_ptr
+    move.l 16(a6),d1
+    move.w d1,gfx_pf_bpr
+    move.l 20(a6),d2
+    move.w d2,gfx_pf_planes
+    mulu.w d2,d1
+    move.w d1,gfx_pf_row_bytes
+    move.w #0,gfx_sscr_fine
+    move.w #0,gfx_sscr_delay
+    move.w #0,gfx_sscr_bploff
+    move.w #1,gfx_sscr_active
+    moveq #0,d0
+    bra.s .sb_done
+.sb_fail:
+    moveq #-1,d0
+.sb_done:
+    movem.l (sp)+,d1-d2
+    unlk a6
+    rts
+
+; SscrEnd() restores stock screen buffers and fetch for the current mode.
+SscrEnd:
+    link a6,#0
+    move.w #0,gfx_sscr_active
+    move.w #0,gfx_sscr_fine
+    move.w #0,gfx_sscr_delay
+    move.w #0,gfx_sscr_bploff
+    move.w #0,BPLCON1(a5)
+    move.w #0,gfx_bplcon1_shadow
+    move.w gfx_current_mode,d0
+    cmp.w #1,d0
+    beq.s .se_hires
+    move.w #40,gfx_pf_bpr
+    move.w #200,gfx_pf_row_bytes
+    move.w #5,gfx_pf_planes
+    lea gfx_screen1,a0
+    move.l a0,gfx_current_screen_ptr
+    move.w #160,BPL1MOD(a5)
+    move.w #160,BPL2MOD(a5)
+    move.w #$0038,DDFSTRT(a5)
+    bra.s .se_done
+.se_hires:
+    move.w #80,gfx_pf_bpr
+    move.w #320,gfx_pf_row_bytes
+    move.w #4,gfx_pf_planes
+    lea gfx_screen1_hires,a0
+    move.l a0,gfx_current_screen_ptr
+    move.w #240,BPL1MOD(a5)
+    move.w #240,BPL2MOD(a5)
+    move.w #$003C,DDFSTRT(a5)
+.se_done:
+    moveq #0,d0
+    unlk a6
+    rts
+
+; SscrSetFine(px) stores the camera fine offset for the next Show.
+; Early fetch hides the first word when delay is 0, so a non-zero fine offset
+; fetches one word later and delays by 16-fine. Hires delay counts in pairs of
+; pixels, and the hidden margin is two words.
+SscrSetFine:
+    link a6,#0
+    movem.l d1-d2,-(sp)
+    move.l 8(a6),d0
+    move.w gfx_current_mode,d2
+    cmp.w #1,d2
+    beq.s .ssf_hires
+    and.w #15,d0
+    move.w d0,gfx_sscr_fine
+    tst.w d0
+    beq.s .ssf_lores_zero
+    move.w #16,d1
+    sub.w d0,d1
+    move.w d1,gfx_sscr_delay
+    move.w #2,gfx_sscr_bploff
+    bra.s .ssf_done
+.ssf_lores_zero:
+    move.w #0,gfx_sscr_delay
+    move.w #0,gfx_sscr_bploff
+    bra.s .ssf_done
+.ssf_hires:
+    and.w #31,d0
+    and.w #$FFFE,d0                 ; hires fine scroll steps by 2 pixels
+    move.w d0,gfx_sscr_fine
+    tst.w d0
+    beq.s .ssf_hires_zero
+    move.w #32,d1
+    sub.w d0,d1
+    lsr.w #1,d1                     ; BPLCON1 unit is 2 hires pixels
+    move.w d1,gfx_sscr_delay
+    move.w #4,gfx_sscr_bploff
+    bra.s .ssf_done
+.ssf_hires_zero:
+    move.w #0,gfx_sscr_delay
+    move.w #0,gfx_sscr_bploff
+.ssf_done:
+    moveq #0,d0
+    movem.l (sp)+,d1-d2
+    unlk a6
+    rts
+
 gfx_current_screen_ptr:
     dc.l 0  ; Current screen pointer
 
@@ -3709,6 +4104,28 @@ gfx_active_playfield:
 ; write-only custom chip register and cannot be read back to recover the
 ; sibling playfield's nibble.
 gfx_bplcon1_shadow:
+    dc.w 0
+
+; Interleaved playfield geometry used by copper pointers and BOB blits.
+; SetGraphicsMode restores the stock 40/80-byte plane rows. SscrBegin widens
+; them for a fine-scroll display buffer.
+gfx_pf_bpr:
+    dc.w 40
+gfx_pf_row_bytes:
+    dc.w 200
+gfx_pf_planes:
+    dc.w 5
+gfx_sscr_active:
+    dc.w 0
+gfx_sscr_buf1:
+    dc.l 0
+gfx_sscr_buf2:
+    dc.l 0
+gfx_sscr_fine:
+    dc.w 0
+gfx_sscr_delay:
+    dc.w 0
+gfx_sscr_bploff:
     dc.w 0
 
 gfx_text_mode:

@@ -1,0 +1,74 @@
+// Preview the scroll_lores.sscr map.
+// Cursor keys scroll by the document speed. ESC leaves.
+// This main module owns TakeSystem, the wait loop, and ReleaseSystem.
+// Build: make -C examples/screens scroll
+
+#pragma lockreg(a5);
+
+const KEY_ESC = 69;
+const KEY_UP = 76;
+const KEY_DOWN = 77;
+const KEY_RIGHT = 78;
+const KEY_LEFT = 79;
+
+extern func TakeSystem() -> void;
+extern func ReleaseSystem() -> void;
+extern func Show() -> void;
+extern func WaitVBlank() -> void;
+extern func InitKeyboard() -> void;
+extern func GetKey() -> byte;
+extern func ClearKey() -> void;
+extern func scr_scroll_lores_show() -> int;
+extern func SscrScrollLeft() -> int;
+extern func SscrScrollRight() -> int;
+extern func SscrScrollUp() -> int;
+extern func SscrScrollDown() -> int;
+extern func SscrPresent() -> int;
+
+public main;
+
+code preview_scroll:
+
+    asm {
+        jsr TakeSystem
+        jsr main
+        jmp ReleaseSystem
+    }
+
+    proc main() -> int
+    {
+        var key: byte;
+
+        if (scr_scroll_lores_show() < 0) {
+            return -1;
+        }
+
+        call Show();
+        call InitKeyboard();
+        call ClearKey();
+
+        while (1) {
+            call WaitVBlank();
+            call Show();
+            key = GetKey();
+            if (key == KEY_ESC) {
+                break;
+            }
+            if (key == KEY_LEFT) {
+                call SscrScrollLeft();
+            }
+            if (key == KEY_RIGHT) {
+                call SscrScrollRight();
+            }
+            if (key == KEY_UP) {
+                call SscrScrollUp();
+            }
+            if (key == KEY_DOWN) {
+                call SscrScrollDown();
+            }
+            if (SscrPresent() < 0) {
+                return -1;
+            }
+        }
+        return 0;
+    }

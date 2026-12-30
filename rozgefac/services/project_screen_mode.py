@@ -73,10 +73,11 @@ def read_scr_mode(path: Path) -> Optional[str]:
 
 def iter_project_scr_files(root: Path) -> list[Path]:
     root = Path(root)
-    files = sorted(root.glob("*.scr"))
+    files = sorted(root.glob("*.scr")) + sorted(root.glob("*.sscr"))
     assets = root / "assets"
     if assets.is_dir():
         files.extend(sorted(assets.glob("*.scr")))
+        files.extend(sorted(assets.glob("*.sscr")))
     return files
 
 

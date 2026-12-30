@@ -51,7 +51,7 @@ class ProjectPanel(QWidget):
             self._filter_combo.addItem(label, fid)
         self._filter_combo.setToolTip(
             "All: full tree including build/ (generated .s).\n"
-            "Sources: .has, .scr, and .anim files.\n"
+            "Sources: .has, .scr, .sscr, and .anim files.\n"
             "Assembly: .s files only (includes build/).\n"
             "Assets: assets/ and ★-linked files."
         )
@@ -207,6 +207,7 @@ class ProjectPanel(QWidget):
         elif kind == "other" and suffix in {
             ".s",
             ".scr",
+            ".sscr",
             ".anim",
             ".json",
             ".toml",

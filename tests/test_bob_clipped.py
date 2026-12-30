@@ -35,6 +35,9 @@ def bob_machine(dma_machine, tmp_path_factory):
         "gfx_current_mode equ $18000\n"
         "gfx_current_screen_ptr equ $18004\n"
         "gfx_active_playfield equ $18008\n"
+        "gfx_pf_bpr equ $1800a\n"
+        "gfx_pf_row_bytes equ $1800c\n"
+        "gfx_pf_planes equ $1800e\n"
         + source
         + "\nHeapAlloc:\nHeapFree:\n    rts\n"
     )
@@ -47,17 +50,22 @@ def bob_machine(dma_machine, tmp_path_factory):
     return runtime, raw_memory, binary.read_bytes()
 
 
-def run_sequence(bob_machine, x, *, masked=True, restore=False, cpu=68000):
+def run_sequence(bob_machine, x, *, masked=True, restore=False, cpu=68000, y=Y,
+                 mode=0, bpr=40, planes=5):
     runtime, raw_memory, code = bob_machine
     ctypes.memset(raw_memory, 0, len(raw_memory))
     memory = memoryview(raw_memory).cast("B")
     memory[0x10000:0x10000 + len(code)] = code
     entries = struct.unpack_from(">3I", memory, 0x10006)
+    row_bytes = bpr * planes
+    span = row_bytes * 256
+    struct.pack_into(">H", memory, 0x18000, mode)
     struct.pack_into(">I", memory, 0x18004, SCREEN)
+    struct.pack_into(">3H", memory, 0x1800a, bpr, row_bytes, planes)
     struct.pack_into(">4I4H", memory, HANDLE, DATA, MASK, BACKGROUND, 0, 1, 48, HEIGHT, 0)
-    memory[SCREEN - 200:SCREEN + 51400] = b"\xA5" * 51600
-    before = bytes(memory[SCREEN - 200:SCREEN + 51400])
-    for row in range(HEIGHT * 5):
+    memory[SCREEN - row_bytes:SCREEN + span + row_bytes] = b"\xA5" * (span + 2 * row_bytes)
+    before = bytes(memory[SCREEN - row_bytes:SCREEN + span + row_bytes])
+    for row in range(HEIGHT * planes):
         # Two art words and one transparent shift/padding word, as in Jetpac.
         struct.pack_into(">3H", memory, DATA + 4 + row * 6,
                          (0xE193 + row * 197) & 65535, (0x572B + row * 59) & 65535, 0)
@@ -125,7 +133,7 @@ def run_sequence(bob_machine, x, *, masked=True, restore=False, cpu=68000):
     runtime.blit_test_callbacks(read_dma, write_custom)
     for entry in ((1, 0, 2) if restore else (0,)):
         struct.pack_into(">I", memory, 0x10002, entries[entry])
-        struct.pack_into(">5I", memory, 0x8000, 0x9000, HANDLE, x & 0xFFFFFFFF, Y, int(masked))
+        struct.pack_into(">5I", memory, 0x8000, 0x9000, HANDLE, x & 0xFFFFFFFF, y & 0xFFFFFFFF, int(masked))
         memory[0x9000:0x9004] = b"\x4e\x72\x27\x00"
         runtime.blit_test_run(cpu)
         assert runtime.blit_test_reg(16) == 0x9004
@@ -186,3 +194,66 @@ def test_opaque_edge_shifts(bob_machine, x, cpu):
                     if memory[DATA + source_offset] & (0x80 >> (sx & 7)):
                         expected[offset] |= bit
     assert memory[SCREEN - 200:SCREEN + 51400] == expected
+
+
+@pytest.mark.parametrize("y", [-2, -1, 0, 254, 255, 256])
+@pytest.mark.parametrize("cpu", [68000, 68020])
+def test_masked_vertical_clip(bob_machine, y, cpu):
+    memory, before, _ = run_sequence(bob_machine, 32, cpu=cpu, y=y)
+    expected = bytearray(before)
+    for row in range(HEIGHT):
+        dy = y + row
+        if not 0 <= dy < 256:
+            continue
+        for plane in range(5):
+            for sx in range(32):
+                dx = 32 + sx
+                source_offset = (row * 5 + plane) * 6 + 4 + sx // 8
+                source_bit = 0x80 >> (sx & 7)
+                if memory[MASK + source_offset] & source_bit:
+                    offset = 200 + dy * 200 + plane * 40 + dx // 8
+                    bit = 0x80 >> (dx & 7)
+                    expected[offset] &= ~bit
+                    if memory[DATA + source_offset] & source_bit:
+                        expected[offset] |= bit
+    assert memory[SCREEN - 200:SCREEN + 51400] == expected
+
+
+def assert_masked_geometry(bob_machine, x, y, *, mode, bpr, planes, cpu):
+    memory, before, _ = run_sequence(
+        bob_machine, x, cpu=cpu, y=y, mode=mode, bpr=bpr, planes=planes,
+    )
+    row_bytes = bpr * planes
+    screen_w = bpr * 8
+    expected = bytearray(before)
+    for row in range(HEIGHT):
+        dy = y + row
+        if not 0 <= dy < 256:
+            continue
+        for plane in range(planes):
+            for sx in range(32):
+                dx = x + sx
+                if not 0 <= dx < screen_w:
+                    continue
+                source_offset = (row * planes + plane) * 6 + 4 + sx // 8
+                source_bit = 0x80 >> (sx & 7)
+                if memory[MASK + source_offset] & source_bit:
+                    offset = row_bytes + dy * row_bytes + plane * bpr + dx // 8
+                    bit = 0x80 >> (dx & 7)
+                    expected[offset] &= ~bit
+                    if memory[DATA + source_offset] & source_bit:
+                        expected[offset] |= bit
+    span = row_bytes * 256
+    assert memory[SCREEN - row_bytes:SCREEN + span + row_bytes] == expected
+
+
+@pytest.mark.parametrize("x,y", [(-8, 16), (336, 16), (32, -1), (32, 254)])
+@pytest.mark.parametrize("cpu", [68000, 68020])
+def test_masked_wide_scroll_buffer(bob_machine, x, y, cpu):
+    assert_masked_geometry(bob_machine, x, y, mode=0, bpr=44, planes=5, cpu=cpu)
+
+
+@pytest.mark.parametrize("x,y", [(-8, 16), (620, 16), (32, -1), (32, 254)])
+@pytest.mark.parametrize("cpu", [68000, 68020])
+def test_masked_hires_edges(bob_machine, x, y, cpu):
+    assert_masked_geometry(bob_machine, x, y, mode=1, bpr=80, planes=4, cpu=cpu)

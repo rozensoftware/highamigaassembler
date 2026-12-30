@@ -281,9 +281,11 @@ def test_preview_makefiles_link():
     subprocess.run(["make", "-C", str(SCREENS)], check=True)
     subprocess.run(["make", "-C", str(SCREENS), "picture"], check=True)
     subprocess.run(["make", "-C", str(SCREENS), "maze"], check=True)
+    subprocess.run(["make", "-C", str(SCREENS), "scroll"], check=True)
     assert (SCREENS / "build" / "preview_color.exe").is_file()
     assert (SCREENS / "build" / "preview_picture.exe").is_file()
     assert (SCREENS / "build" / "preview_maze.exe").is_file()
+    assert (SCREENS / "build" / "preview_scroll.exe").is_file()
 
 
 def _write_bob_png(path: Path) -> Path:
@@ -582,6 +584,33 @@ def test_dispatch_ids_and_empty_project(tmp_path):
     )
     assert "const SCR_ID_lv1 = 1;" in ids
     assert "return scr_lv1_init();" in dispatch
+
+
+def test_first_screen_flag_selects_dispatch_start(tmp_path):
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "title.scr").write_text(
+        "SCREEN title\nFORMAT 1\nMODE 320x256x32\nFIRST yes\nBACKGROUND COLOR 0\n",
+        encoding="utf-8",
+    )
+    (assets / "mine_room.scr").write_text(
+        "SCREEN mine_room\nFORMAT 1\nMODE 320x256x32\nFIRST no\nBACKGROUND COLOR 4\n",
+        encoding="utf-8",
+    )
+    assert load_scr(assets / "title.scr").first is True
+    write_dispatch(tmp_path, tmp_path / "build" / "screens" / "screen_dispatch.has")
+    dispatch = (tmp_path / "build" / "screens" / "screen_dispatch.has").read_text(
+        encoding="utf-8"
+    )
+    assert "return SCR_ID_title;" in dispatch
+    assert "return SCR_ID_mine_room;" not in dispatch.split("proc ScreenDispatchFirst")[1].split("proc ")[0]
+
+    (assets / "mine_room.scr").write_text(
+        "SCREEN mine_room\nFORMAT 1\nMODE 320x256x32\nFIRST yes\nBACKGROUND COLOR 4\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ScrError, match="only one screen can be FIRST yes"):
+        write_dispatch(tmp_path, tmp_path / "build" / "screens" / "screen_dispatch.has")
 
 
 def _write_tiny_screen_project(root: Path) -> None:

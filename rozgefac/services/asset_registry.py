@@ -99,6 +99,8 @@ def guess_kind(path: Path) -> str:
     suffix = path.suffix.lower()
     if suffix == ".scr":
         return "screen"
+    if suffix == ".sscr":
+        return "sscr"
     if suffix == ".anim":
         return "animation"
     if suffix == ".mod":

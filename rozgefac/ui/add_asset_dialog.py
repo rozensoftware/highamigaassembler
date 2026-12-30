@@ -36,6 +36,7 @@ from rozgefac.services.asset_registry import (
 from rozgefac.ui.import_options_form import ImportOptionsForm
 from rozgefac.ui.new_anim_dialog import AnimConfigForm
 from rozgefac.ui.new_screen_dialog import ScreenConfigForm
+from rozgefac.ui.new_sscr_dialog import SscrConfigForm
 
 
 def _is_under_assets(project_root: Path, path: Path) -> bool:
@@ -78,6 +79,7 @@ class AddAssetDialog(QDialog):
         for k in IMPORT_KINDS:
             self._kind.addItem(k, k)
         self._kind.addItem("Screen", "screen")
+        self._kind.addItem("Scrolling screen", "sscr")
         self._kind.addItem("Animation", "animation")
         form.addRow("Kind", self._kind)
 
@@ -103,6 +105,13 @@ class AddAssetDialog(QDialog):
         screen_layout.addWidget(self._screen_form)
         layout.addWidget(self._screen_box)
         self._screen_box.hide()
+
+        self._sscr_box = QGroupBox("Scrolling screen")
+        sscr_layout = QVBoxLayout(self._sscr_box)
+        self._sscr_form = SscrConfigForm(self._root)
+        sscr_layout.addWidget(self._sscr_form)
+        layout.addWidget(self._sscr_box)
+        self._sscr_box.hide()
 
         self._anim_box = QGroupBox("Animation")
         anim_layout = QVBoxLayout(self._anim_box)
@@ -134,21 +143,26 @@ class AddAssetDialog(QDialog):
     def _is_screen_kind(self) -> bool:
         return str(self._kind.currentData()) == "screen"
 
+    def _is_sscr_kind(self) -> bool:
+        return str(self._kind.currentData()) == "sscr"
+
     def _is_anim_kind(self) -> bool:
         return str(self._kind.currentData()) == "animation"
 
     def _is_document_kind(self) -> bool:
-        return self._is_screen_kind() or self._is_anim_kind()
+        return self._is_screen_kind() or self._is_sscr_kind() or self._is_anim_kind()
 
     def _sync_kind_ui(self) -> None:
         document = self._is_document_kind()
         screen = self._is_screen_kind()
+        sscr = self._is_sscr_kind()
         anim = self._is_anim_kind()
         self._source_wrap.setVisible(not document)
         self._label.setVisible(not document)
         self._overwrite.setVisible(not document)
         self._opts_box.setVisible(not document)
         self._screen_box.setVisible(screen)
+        self._sscr_box.setVisible(sscr)
         self._anim_box.setVisible(anim)
         source_label = self._import_form.labelForField(self._source_wrap)
         label_label = self._import_form.labelForField(self._label)
@@ -170,6 +184,21 @@ class AddAssetDialog(QDialog):
                     "Creates assets/<name>.anim. Add frames from linked BOBs and atlas "
                     "frames in the Animation editor.\n"
                     "Animations are project documents, not #import in rozgefac_assets.has."
+                )
+            self._overwrite.setEnabled(False)
+            return
+        if self._is_sscr_kind():
+            source = Path(self._source.text().strip()).expanduser()
+            if source.suffix.lower() == ".sscr" and source.is_file():
+                self._hint.setText(
+                    "This .sscr is already a scrolling screen. Add opens it in the Scrolling screen editor."
+                )
+            else:
+                self._hint.setText(
+                    "Creates assets/<name>.sscr with a tile map of 1 to 4 screens. "
+                    "Set the map size, scroll speed, and tileset here.\n"
+                    "Scrolling screens are exported by the Makefile, not #import in "
+                    "rozgefac_assets.has."
                 )
             self._overwrite.setEnabled(False)
             return
@@ -233,7 +262,7 @@ class AddAssetDialog(QDialog):
             return
         kind = str(self._kind.currentData())
         self._sync_kind_ui()
-        if kind in {"screen", "animation"}:
+        if kind in {"screen", "sscr", "animation"}:
             return
         self._opts.set_kind(kind, apply_defaults=True)
         self._sync_atlas_xml()
@@ -253,6 +282,10 @@ class AddAssetDialog(QDialog):
         if kind == "screen":
             if path.stem:
                 self._screen_form.set_name(path.stem)
+            return
+        if kind == "sscr":
+            if path.stem:
+                self._sscr_form.set_name(path.stem)
             return
         if kind == "animation":
             if path.stem:
@@ -295,6 +328,33 @@ class AddAssetDialog(QDialog):
             and source.is_file()
             and ident == source.stem
         )
+
+    def _accept_sscr(self) -> None:
+        source = Path(self._source.text().strip()).expanduser()
+        if self._opens_selected_document(source, ".sscr", self._sscr_form.name()):
+            self._added_rel = project_relative(self._root, source)
+            self.accept()
+            return
+        has_root = None
+        try:
+            from rozgefac.services.toolchain import load_app_toolchain
+
+            has_root = load_app_toolchain().resolved_has_root()
+        except Exception:  # noqa: BLE001
+            has_root = None
+        try:
+            dest = self._sscr_form.create(
+                overwrite_assets=self._overwrite.isChecked(),
+                has_root=Path(has_root) if has_root else None,
+            )
+        except (ValueError, FileExistsError, FileNotFoundError, OSError) as exc:
+            QMessageBox.warning(self, "Add Asset", str(exc))
+            return
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Add Asset", str(exc))
+            return
+        self._added_rel = project_relative(self._root, dest)
+        self.accept()
 
     def _accept_screen(self) -> None:
         source = Path(self._source.text().strip()).expanduser()
@@ -353,6 +413,9 @@ class AddAssetDialog(QDialog):
     def _accept(self) -> None:
         if self._is_screen_kind():
             self._accept_screen()
+            return
+        if self._is_sscr_kind():
+            self._accept_sscr()
             return
         if self._is_anim_kind():
             self._accept_anim()
@@ -454,7 +517,7 @@ def run_add_asset(host, *, initial: Path | None = None) -> bool:
         rel = dlg.added_relative_path()
         if rel and host.project.root is not None:
             suffix = Path(rel).suffix.lower()
-            if suffix in {".scr", ".anim"}:
+            if suffix in {".scr", ".sscr", ".anim"}:
                 host.open_document(str((host.project.root / rel).resolve()))
         return True
     return False

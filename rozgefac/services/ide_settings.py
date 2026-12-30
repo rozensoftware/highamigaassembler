@@ -58,9 +58,67 @@ class IdeSettings:
     emulator_winuae: str = ""  # empty → shutil.which("winuae")
     emulator_kickstart: str = ""  # required to launch
     emulator_amiga_model: str = "A600"
+    # Amiga RAM in KiB. 0 chip follows the selected model's stock size.
+    emulator_chip_memory_kb: int = 0
+    emulator_slow_memory_kb: int = 0
+    emulator_fast_memory_kb: int = 0
     # Cursor keys + Right Ctrl/Alt as fire on Amiga joystick port 1
     emulator_keyboard_joystick: bool = True
     emulator_extra_args: str = ""
+
+
+# FS-UAE / WinUAE accept these sizes. Values are KiB.
+CHIP_MEMORY_KB_CHOICES = (256, 512, 1024, 1536, 2048, 4096, 8192)
+SLOW_MEMORY_KB_CHOICES = (0, 512, 1024, 1536, 1792)
+FAST_MEMORY_KB_CHOICES = (0, 1024, 2048, 4096, 8192)
+
+_MODEL_CHIP_MEMORY_KB = {
+    "A500": 512,
+    # HAS / RozGEfAC games target an expanded A600 with 2 MB chip.
+    "A600": 2048,
+    "A1200": 2048,
+    "A4000": 2048,
+}
+
+
+def default_chip_memory_kb(model: object) -> int:
+    """Default chip RAM for a known Amiga model; A600 2 MB otherwise."""
+    key = str(model or "A600").strip().upper() or "A600"
+    return _MODEL_CHIP_MEMORY_KB.get(key, 2048)
+
+
+def normalize_memory_kb(value: object, choices: tuple[int, ...], default: int) -> int:
+    """Return ``value`` when it is an allowed KiB size, otherwise ``default``."""
+    size = _as_int(value, default)
+    if size in choices:
+        return size
+    return default
+
+
+def normalize_chip_memory_kb(value: object, model: object = "A600") -> int:
+    return normalize_memory_kb(value, CHIP_MEMORY_KB_CHOICES, default_chip_memory_kb(model))
+
+
+def normalize_slow_memory_kb(value: object) -> int:
+    return normalize_memory_kb(value, SLOW_MEMORY_KB_CHOICES, 0)
+
+
+def normalize_fast_memory_kb(value: object) -> int:
+    return normalize_memory_kb(value, FAST_MEMORY_KB_CHOICES, 0)
+
+
+def memory_kb_label(kb: int) -> str:
+    """Human label for a RAM size stored in KiB."""
+    size = int(kb)
+    if size <= 0:
+        return "None"
+    if size == 1536:
+        return "1.5 MB"
+    if size == 1792:
+        return "1.8 MB"
+    if size % 1024 == 0:
+        return f"{size // 1024} MB"
+    return f"{size} KB"
 
 
 def clone_ide_settings(cfg: IdeSettings, **overrides: Any) -> IdeSettings:
@@ -80,6 +138,11 @@ def ide_settings_to_dict(cfg: IdeSettings) -> dict[str, Any]:
         "emulator_winuae": str(cfg.emulator_winuae or ""),
         "emulator_kickstart": str(cfg.emulator_kickstart or ""),
         "emulator_amiga_model": str(cfg.emulator_amiga_model or "A600"),
+        "emulator_chip_memory_kb": normalize_chip_memory_kb(
+            cfg.emulator_chip_memory_kb, cfg.emulator_amiga_model
+        ),
+        "emulator_slow_memory_kb": normalize_slow_memory_kb(cfg.emulator_slow_memory_kb),
+        "emulator_fast_memory_kb": normalize_fast_memory_kb(cfg.emulator_fast_memory_kb),
         "emulator_keyboard_joystick": bool(cfg.emulator_keyboard_joystick),
         "emulator_extra_args": str(cfg.emulator_extra_args or ""),
     }
@@ -110,6 +173,20 @@ def ide_settings_from_dict(data: object, fallback: IdeSettings) -> IdeSettings:
         ),
         emulator_amiga_model=str(
             data.get("emulator_amiga_model", fallback.emulator_amiga_model) or "A600"
+        ),
+        emulator_chip_memory_kb=normalize_chip_memory_kb(
+            data["emulator_chip_memory_kb"]
+            if "emulator_chip_memory_kb" in data
+            else default_chip_memory_kb(
+                data.get("emulator_amiga_model", fallback.emulator_amiga_model)
+            ),
+            data.get("emulator_amiga_model", fallback.emulator_amiga_model),
+        ),
+        emulator_slow_memory_kb=normalize_slow_memory_kb(
+            data.get("emulator_slow_memory_kb", fallback.emulator_slow_memory_kb)
+        ),
+        emulator_fast_memory_kb=normalize_fast_memory_kb(
+            data.get("emulator_fast_memory_kb", fallback.emulator_fast_memory_kb)
         ),
         emulator_keyboard_joystick=_as_bool(
             data.get("emulator_keyboard_joystick", fallback.emulator_keyboard_joystick),
@@ -285,6 +362,18 @@ def load_ide_settings() -> IdeSettings:
         emulator_winuae=str(settings.value("emulator/winuae", "") or ""),
         emulator_kickstart=str(settings.value("emulator/kickstart", "") or ""),
         emulator_amiga_model=str(settings.value("emulator/amiga_model", "A600") or "A600"),
+        emulator_chip_memory_kb=normalize_chip_memory_kb(
+            settings.value("emulator/chip_memory", None)
+            if settings.contains("emulator/chip_memory")
+            else default_chip_memory_kb(settings.value("emulator/amiga_model", "A600")),
+            settings.value("emulator/amiga_model", "A600"),
+        ),
+        emulator_slow_memory_kb=normalize_slow_memory_kb(
+            settings.value("emulator/slow_memory", 0)
+        ),
+        emulator_fast_memory_kb=normalize_fast_memory_kb(
+            settings.value("emulator/fast_memory", 0)
+        ),
         emulator_keyboard_joystick=_as_bool(
             settings.value("emulator/keyboard_joystick", True),
             True,
@@ -304,6 +393,16 @@ def save_ide_settings(cfg: IdeSettings) -> None:
     settings.setValue("emulator/winuae", cfg.emulator_winuae)
     settings.setValue("emulator/kickstart", cfg.emulator_kickstart)
     settings.setValue("emulator/amiga_model", cfg.emulator_amiga_model)
+    settings.setValue(
+        "emulator/chip_memory",
+        normalize_chip_memory_kb(cfg.emulator_chip_memory_kb, cfg.emulator_amiga_model),
+    )
+    settings.setValue(
+        "emulator/slow_memory", normalize_slow_memory_kb(cfg.emulator_slow_memory_kb)
+    )
+    settings.setValue(
+        "emulator/fast_memory", normalize_fast_memory_kb(cfg.emulator_fast_memory_kb)
+    )
     settings.setValue("emulator/keyboard_joystick", bool(cfg.emulator_keyboard_joystick))
     settings.setValue("emulator/extra_args", cfg.emulator_extra_args)
     settings.sync()
@@ -339,6 +438,11 @@ class IdeSettingsService(QObject):
             emulator_winuae=str(cfg.emulator_winuae or ""),
             emulator_kickstart=str(cfg.emulator_kickstart or ""),
             emulator_amiga_model=str(cfg.emulator_amiga_model or "A600"),
+            emulator_chip_memory_kb=normalize_chip_memory_kb(
+                cfg.emulator_chip_memory_kb, cfg.emulator_amiga_model
+            ),
+            emulator_slow_memory_kb=normalize_slow_memory_kb(cfg.emulator_slow_memory_kb),
+            emulator_fast_memory_kb=normalize_fast_memory_kb(cfg.emulator_fast_memory_kb),
             emulator_keyboard_joystick=bool(cfg.emulator_keyboard_joystick),
             emulator_extra_args=str(cfg.emulator_extra_args or ""),
         )

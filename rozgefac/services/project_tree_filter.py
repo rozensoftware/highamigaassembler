@@ -51,7 +51,7 @@ def file_matches_filter(
     if fid == FILTER_ALL:
         return True
     if fid == FILTER_SOURCES:
-        return suffix in {".has", ".scr", ".anim"}
+        return suffix in {".has", ".scr", ".sscr", ".anim"}
     if fid == FILTER_ASSEMBLY:
         return suffix == ".s"
     if fid == FILTER_ASSETS:

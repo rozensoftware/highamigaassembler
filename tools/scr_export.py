@@ -99,7 +99,7 @@ _IMPORT_RE = re.compile(
 )
 
 REQUIRED_KEYS = ("SCREEN", "FORMAT", "MODE", "BACKGROUND")
-FORMAT1_KEYS = REQUIRED_KEYS + ("DITHER",)
+FORMAT1_KEYS = REQUIRED_KEYS + ("DITHER", "FIRST")
 FORMAT2_KEYS = FORMAT1_KEYS + ("TILESET", "TILE", "MAP")
 FORMAT3_KEYS = FORMAT2_KEYS + ("DOUBLEBUFFER", "BOB", "ANIM", "EMPTY")
 EMPTY_MGR_MAX = 32
@@ -183,6 +183,7 @@ class ScreenDoc:
     tileset_tile_count: Optional[int] = None
     source_path: Optional[Path] = None
     double_buffer: bool = True
+    first: bool = False
     bob_instances: tuple[BobInstance, ...] = ()
     anim_instances: tuple[AnimInstance, ...] = ()
     empty_instances: tuple[EmptyInstance, ...] = ()
@@ -377,6 +378,25 @@ def _resolve_asset(
     return resolved
 
 
+def _resolve_screen_rel(rel: str, base_dir: Path) -> Path:
+    """Resolve a screen asset beside the document, then from the project root.
+
+    A document under ``assets/`` may store a path relative to that folder
+    (``player.png``) or a project-relative path (``assets/player.png``).
+    """
+    raw = Path(rel)
+    if raw.is_absolute():
+        return raw.resolve()
+    beside = (base_dir / raw).resolve()
+    if beside.is_file():
+        return beside
+    if base_dir.name == "assets":
+        rooted = (base_dir.parent / raw).resolve()
+        if rooted.is_file():
+            return rooted
+    return beside
+
+
 def _resolve_tileset(
     rel: str,
     *,
@@ -390,7 +410,7 @@ def _resolve_tileset(
             f"line {line_no}: TILESET must be PNG, IFF, or TexturePacker XML "
             f"({', '.join(sorted(TILESET_SUFFIXES))}); got {rel!r}"
         )
-    resolved = (base_dir / rel).resolve()
+    resolved = _resolve_screen_rel(rel, base_dir)
     if source is not None and not resolved.is_file():
         raise ScrError(f"line {line_no}: tileset not found: {resolved}")
     return resolved
@@ -636,7 +656,7 @@ def _resolve_bob_source(
             f"line {line_no}: BOB FROM must be {kind} "
             f"({', '.join(sorted(allowed))}); got {rel!r}"
         )
-    resolved = (base_dir / rel).resolve()
+    resolved = _resolve_screen_rel(rel, base_dir)
     if source is not None and not resolved.is_file():
         raise ScrError(f"line {line_no}: BOB source not found: {resolved}")
     return resolved
@@ -834,7 +854,7 @@ def parse_anim_line(
         raise ScrError(f"line {line_no}: ANIM records do not take FRAME")
     if Path(source_path).suffix.lower() not in ANIM_SUFFIXES:
         raise ScrError(f"line {line_no}: ANIM FROM must be a .anim path (got {source_path!r})")
-    resolved = (base_dir / source_path).resolve()
+    resolved = _resolve_screen_rel(source_path, base_dir)
     clip = None
     if source is not None and not resolved.is_file():
         raise ScrError(f"line {line_no}: ANIM source not found: {resolved}")
@@ -1101,6 +1121,11 @@ def parse_scr_text(text: str, source_path: Optional[Path] = None) -> ScreenDoc:
         db_text, db_line = fields["DOUBLEBUFFER"]
         double_buffer = _parse_yes_no(db_text, db_line, "DOUBLEBUFFER")
 
+    first = False
+    if "FIRST" in fields:
+        first_text, first_line = fields["FIRST"]
+        first = _parse_yes_no(first_text, first_line, "FIRST")
+
     tileset_path = None
     tileset_resolved = None
     tile_size = None
@@ -1237,6 +1262,7 @@ def parse_scr_text(text: str, source_path: Optional[Path] = None) -> ScreenDoc:
         tileset_tile_count=tileset_tile_count,
         source_path=source,
         double_buffer=double_buffer,
+        first=first,
         bob_instances=tuple(bob_instances),
         anim_instances=tuple(anim_instances),
         empty_instances=tuple(empty_instances),
@@ -1272,6 +1298,7 @@ def parse_scr_text(text: str, source_path: Optional[Path] = None) -> ScreenDoc:
             name=name,
             mode=mode,
             double_buffer=double_buffer,
+            first=first,
             bob_instances=tuple(bob_instances),
             anim_instances=tuple(anim_instances),
             empty_instances=tuple(empty_instances),
@@ -1302,6 +1329,7 @@ def dump_scr(doc: ScreenDoc) -> str:
         f"SCREEN {doc.name}",
         f"FORMAT {doc.format_version}",
         f"MODE {doc.mode}",
+        f"FIRST {'yes' if doc.first else 'no'}",
     ]
     if doc.background_kind == "color":
         color = 0 if doc.color is None else doc.color
@@ -1409,15 +1437,25 @@ def ensure_codebehind(scr_path: Path) -> Path:
     return dest
 
 
-def collect_project_screens(project_root: Path) -> list[ScreenDoc]:
-    """Load unique `*.scr` and `assets/*.scr` documents, sorted by SCREEN name."""
+def collect_project_screens(project_root: Path) -> list:
+    """Load unique `.scr` and `.sscr` documents, sorted by screen name."""
+    try:
+        from tools.sscr_export import load_sscr
+    except ImportError:
+        from sscr_export import load_sscr
+
     root = Path(project_root).resolve()
-    paths = sorted(root.glob("*.scr")) + sorted((root / "assets").glob("*.scr"))
-    docs: list[ScreenDoc] = []
+    paths = (
+        sorted(root.glob("*.scr"))
+        + sorted((root / "assets").glob("*.scr"))
+        + sorted(root.glob("*.sscr"))
+        + sorted((root / "assets").glob("*.sscr"))
+    )
+    docs: list = []
     seen: dict[str, Path] = {}
     stems: dict[str, Path] = {}
     for path in paths:
-        doc = load_scr(path)
+        doc = load_sscr(path) if path.suffix.lower() == ".sscr" else load_scr(path)
         if path.stem in stems:
             raise ScrError(
                 f"duplicate screen file stem {path.stem!r}: {stems[path.stem]} and {path}"
@@ -1445,6 +1483,17 @@ def export_screen_ids(docs: Sequence[ScreenDoc]) -> str:
     if docs:
         lines.append("")
     return "\n".join(lines)
+
+
+def _start_screen(docs: Sequence):
+    """Return the screen marked FIRST yes, or the first sorted name."""
+    marked = [doc for doc in docs if getattr(doc, "first", False)]
+    if len(marked) > 1:
+        names = ", ".join(doc.name for doc in marked)
+        raise ScrError(f"only one screen can be FIRST yes: {names}")
+    if marked:
+        return marked[0]
+    return docs[0]
 
 
 def export_dispatch(docs: Sequence[ScreenDoc]) -> str:
@@ -1480,7 +1529,7 @@ def export_dispatch(docs: Sequence[ScreenDoc]) -> str:
         ]
     )
     if docs:
-        lines.append(f"        return {docs[0].screen_id_const};")
+        lines.append(f"        return {_start_screen(docs).screen_id_const};")
     else:
         lines.append("        return 0;")
     lines.extend(

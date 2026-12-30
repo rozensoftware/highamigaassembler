@@ -12,6 +12,9 @@
     XREF gfx_current_mode
     XREF gfx_current_screen_ptr
     XREF gfx_active_playfield
+    XREF gfx_pf_bpr
+    XREF gfx_pf_row_bytes
+    XREF gfx_pf_planes
 
 
 WAITBLIT:MACRO
@@ -1153,7 +1156,8 @@ DrawBobWithMask:
     rts
 .dbm_lores_body:
     move.l gfx_current_screen_ptr,a2        ; APTR interleaved playfield
-    mulu	#SCREEN_WIDTH320/8*BITPLANES320,d1		        ; Convert Y pos into offset
+    move.w gfx_pf_row_bytes,d2
+    mulu.w d2,d1		        ; Convert Y pos into offset
     add.l	d1,a2			                ; Add offset to destination
     ext.l	d0			                    ; Clear top bits of D0
     ror.l	#4,d0			                ; Roll shift bits to top word
@@ -1182,7 +1186,7 @@ DrawBobWithMask:
     lsr.w   #4,d7                   ; d7 = chunks
     move.w  d7,d3
     add.w   d3,d3                   ; d3 = chunks*2 bytes
-    move.w  #40,d2
+    move.w  gfx_pf_bpr,d2
     sub.w   d3,d2                   ; d2 = 40 - chunks*2
     move.w  d2,BLTDMOD(a5)
     move.w  d2,BLTCMOD(a5)
@@ -1197,7 +1201,8 @@ DrawBobWithMask:
 
 DrawBobWithMaskHires:
     move.l gfx_current_screen_ptr,a2        ; APTR interleaved playfield
-    mulu	#SCREEN_WIDTH640/8*BITPLANES640,d1		        ; Convert Y pos into offset
+    move.w gfx_pf_row_bytes,d2
+    mulu.w d2,d1		        ; Convert Y pos into offset
     add.l	d1,a2			                ; Add offset to destination
     ext.l	d0			                    ; Clear top bits of D0
     ror.l	#4,d0			                ; Roll shift bits to top word
@@ -1226,7 +1231,7 @@ DrawBobWithMaskHires:
     lsr.w   #4,d7                   ; d7 = chunks
     move.w  d7,d3
     add.w   d3,d3                   ; d3 = chunks*2 bytes
-    move.w  #80,d2
+    move.w  gfx_pf_bpr,d2
     sub.w   d3,d2                   ; d2 = 80 - chunks*2
     move.w  d2,BLTDMOD(a5)
     move.w  d2,BLTCMOD(a5)
@@ -1314,7 +1319,8 @@ DrawBob:
     rts
 .db_lores_body:
     move.l gfx_current_screen_ptr,a2        ; APTR interleaved playfield
-    mulu	#SCREEN_WIDTH320/8*BITPLANES320,d1		        ; Convert Y pos into offset
+    move.w gfx_pf_row_bytes,d2
+    mulu.w d2,d1		        ; Convert Y pos into offset
     add.l	d1,a2			    ; Add offset to destination
     ext.l	d0					; Clear top bits of D0
     ror.l	#4,d0				; Roll shift bits to top word
@@ -1341,7 +1347,7 @@ DrawBob:
     lsr.w   #4,d7                   ; d7 = chunks
     move.w  d7,d3
     add.w   d3,d3                   ; d3 = chunks*2 bytes
-    move.w  #40,d2
+    move.w  gfx_pf_bpr,d2
     sub.w   d3,d2                   ; d2 = 40 - chunks*2
     move.w  d2,BLTDMOD(a5)
 
@@ -1355,7 +1361,8 @@ DrawBob:
 
 DrawBobHires:
     move.l gfx_current_screen_ptr,a2        ; APTR interleaved playfield
-    mulu	#SCREEN_WIDTH640/8*BITPLANES640,d1		        ; Convert Y pos into offset
+    move.w gfx_pf_row_bytes,d2
+    mulu.w d2,d1		        ; Convert Y pos into offset
     add.l	d1,a2			    ; Add offset to destination
     ext.l	d0					; Clear top bits of D0
     ror.l	#4,d0				; Roll shift bits to top word
@@ -1382,7 +1389,7 @@ DrawBobHires:
     lsr.w   #4,d7                   ; d7 = chunks
     move.w  d7,d3
     add.w   d3,d3                   ; d3 = chunks*2 bytes
-    move.w  #80,d2
+    move.w  gfx_pf_bpr,d2
     sub.w   d3,d2                   ; d2 = 80 - chunks*2
     move.w  d2,BLTDMOD(a5)
 
@@ -1516,7 +1523,8 @@ PasteBob:
 
 PrepBOBHires:	
     move.l gfx_current_screen_ptr,a1        ; APTR interleaved playfield
-    MULU	#SCREEN_WIDTH640/8*BITPLANES640,d1			; Convert Y pos into offset
+    move.w gfx_pf_row_bytes,d2
+    mulu.w d2,d1			; Convert Y pos into offset
     ADD.L	d1,a1			; Add offset to destination
     AND.W	#$FFF0,d0		; Position without shift
     LSR.W	#3,d0			; Convert to byte offset
@@ -1540,7 +1548,7 @@ PrepBOBHires:
     lsr.w   #4,d7                   ; d7 = chunks
     move.w  d7,d3
     add.w   d3,d3                   ; d3 = chunks*2 bytes
-    move.w  #80,d2
+    move.w  gfx_pf_bpr,d2
     sub.w   d3,d2                   ; d2 = 80 - chunks*2
     move.w  d2,BLTAMOD(a5)
 
@@ -1590,7 +1598,7 @@ PrepBOBDualpf:
     lsr.w   #4,d7                   ; d7 = chunks
     move.w  d7,d3
     add.w   d3,d3                   ; d3 = chunks*2 bytes
-    move.w  #80,d2
+    move.w  gfx_pf_bpr,d2
     sub.w   d3,d2                   ; d2 = 80 - chunks*2
     move.w  d2,BLTAMOD(a5)
 
@@ -1620,7 +1628,8 @@ PrepBOB:
     rts
 .pb_lores_body:
     move.l gfx_current_screen_ptr,a1        ; APTR interleaved playfield
-    MULU	#SCREEN_WIDTH320/8*BITPLANES320,d1			; Convert Y pos into offset
+    move.w gfx_pf_row_bytes,d2
+    mulu.w d2,d1			; Convert Y pos into offset
     ADD.L	d1,a1			; Add offset to destination
     AND.W	#$FFF0,d0		; Position without shift
     LSR.W	#3,d0			; Convert to byte offset
@@ -1644,7 +1653,7 @@ PrepBOB:
     lsr.w   #4,d7                   ; d7 = chunks
     move.w  d7,d3
     add.w   d3,d3                   ; d3 = chunks*2 bytes
-    move.w  #40,d2
+    move.w  gfx_pf_bpr,d2
     sub.w   d3,d2                   ; d2 = 40 - chunks*2
     move.w  d2,BLTAMOD(a5)
 
@@ -1740,12 +1749,15 @@ PasteBackground:
     rts
 
 ; =============================================================================
-; Lores-clipped BOB paste / background (mode 0 only, no Y clip, W=320)
+; Clipped BOB paste / background (mode 0 and mode 1)
 ; =============================================================================
 ;
 ; Clip window (shared):
-;   fully off when x+bob_w <= 0 or x >= 320 → no-op
-;   draw_x = max(x, 0); src_px = draw_x - x; vis ends at min(x+bob_w, 320)
+;   screen width = gfx_pf_bpr * 8 (320/640, or the wide scrolling buffer)
+;   screen height = 256
+;   fully off when x+bob_w <= 0 or x >= width, or y+bob_h <= 0 or y >= 256
+;   draw_x = max(x, 0); src_px = draw_x - x; vis ends at min(x+bob_w, width)
+;   draw_y = max(y, 0); skip the rows above the top; stop at row 256
 ;
 ; PasteBobClipped: word-chunk source window with AMOD/BMOD skip. Fractional
 ; left crops use a descending left shift; right crops mask the outgoing
@@ -1763,7 +1775,9 @@ PasteBackground:
 ; Clobbers: d6
 BobClippedLoresPasteParams:
     move.w  d0,d6                   ; d6 = x
-    cmp.w   #320,d6
+    move.w  gfx_pf_bpr,d2
+    lsl.w   #3,d2                   ; screen width
+    cmp.w   d2,d6
     bge.s   .bclpp_noop
     move.w  d6,d2
     add.w   d4,d2                   ; d2 = x + bob_w
@@ -1785,14 +1799,18 @@ BobClippedLoresPasteParams:
     neg.w   d3
     add.w   d7,d3                   ; blit_chunks = full_chunks - src_chunk
 
+    move.w  d2,-(sp)                ; keep src_px
     move.w  d0,d6
     lsr.w   #4,d6                   ; draw_x >> 4
     neg.w   d6
-    addi.w  #20,d6                  ; max chunks to right edge
+    move.w  gfx_pf_bpr,d2
+    lsr.w   #1,d2                   ; screen words
+    add.w   d2,d6                   ; max chunks to right edge
     cmp.w   d6,d3
     ble.s   .bclpp_blit_ok
     move.w  d6,d3
 .bclpp_blit_ok:
+    move.w  (sp)+,d2                ; src_px
     tst.w   d3
     ble.s   .bclpp_noop
     rts
@@ -1807,7 +1825,9 @@ BobClippedLoresPasteParams:
 ; Clobbers: d2, d6, d7
 BobClippedLoresBgParams:
     move.w  d0,d6                   ; d6 = x
-    cmp.w   #320,d6
+    move.w  gfx_pf_bpr,d2
+    lsl.w   #3,d2                   ; screen width
+    cmp.w   d2,d6
     bge.s   .bclbp_noop
     move.w  d6,d2
     add.w   d4,d2                   ; d2 = x + bob_w
@@ -1817,10 +1837,12 @@ BobClippedLoresBgParams:
     bpl.s   .bclbp_draw_ok
     moveq   #0,d0
 .bclbp_draw_ok:
-    ; vis_end = min(x+bob_w, 320) still in d2 from above before clamp
-    cmp.w   #320,d2
+    ; vis_end = min(x+bob_w, width). d2 still holds x+bob_w.
+    move.w  gfx_pf_bpr,d7
+    lsl.w   #3,d7
+    cmp.w   d7,d2
     ble.s   .bclbp_ve_ok
-    move.w  #320,d2
+    move.w  d7,d2
 .bclbp_ve_ok:
     move.w  d0,d7                   ; d7 = draw_x
     andi.w  #$FFF0,d0               ; d0 = align_x
@@ -1842,20 +1864,24 @@ BobClippedLoresBgParams:
     move.w  d6,d3
     lsl.w   #4,d3
     add.w   d3,d2                   ; align_x + chunks*16
-    cmp.w   #320,d2
+    move.w  gfx_pf_bpr,d7
+    lsl.w   #3,d7
+    cmp.w   d7,d2
     bge.s   .bclbp_no_spill
     addq.w  #1,d6
 .bclbp_no_spill:
     move.w  d6,d3                   ; bg_chunks
 
-    ; clamp to screen words (20)
+    ; clamp to screen words
     move.w  d0,d2
     lsr.w   #4,d2                   ; first
     move.w  d2,d6
     add.w   d3,d6
-    cmp.w   #20,d6
+    move.w  gfx_pf_bpr,d7
+    lsr.w   #1,d7                   ; screen words
+    cmp.w   d7,d6
     ble.s   .bclbp_scr_ok
-    move.w  #20,d3
+    move.w  d7,d3
     sub.w   d2,d3
 .bclbp_scr_ok:
     ; clamp to CreateBob buffer words = ceil(bob_w/16)
@@ -1874,6 +1900,51 @@ BobClippedLoresBgParams:
     moveq   #0,d3
     rts
 
+; BobClippedY
+; In:  d1.w = y (signed), d5.w = height
+; Out: Z set = no-op; else d1.w = draw_y, d5.w = visible height, d6.w = skipped rows
+BobClippedY:
+    moveq   #0,d6
+    cmp.w   #256,d1
+    bge.s   .bcy_noop
+    move.w  d1,d2
+    add.w   d5,d2
+    ble.s   .bcy_noop
+    tst.w   d1
+    bpl.s   .bcy_top_ok
+    move.w  d1,d6
+    neg.w   d6
+    sub.w   d6,d5
+    moveq   #0,d1
+.bcy_top_ok:
+    move.w  d1,d2
+    add.w   d5,d2
+    cmp.w   #256,d2
+    ble.s   .bcy_bot_ok
+    move.w  #256,d5
+    sub.w   d1,d5
+.bcy_bot_ok:
+    tst.w   d5
+    ble.s   .bcy_noop
+    rts
+.bcy_noop:
+    moveq   #0,d5
+    rts
+
+; Advance a source pointer by skipped interleaved rows.
+; In: a0 = pixels, d6.w = skipped rows, d7.w = full chunks
+; Clobbers d4
+BobClippedSkipRows:
+    tst.w   d6
+    beq.s   .bcsr_done
+    move.w  d7,d4
+    add.w   d4,d4
+    mulu    gfx_pf_planes,d4
+    mulu    d6,d4
+    adda.l  d4,a0
+.bcsr_done:
+    rts
+
 ; DrawBobClippedLores — opaque paste of a horizontal source window
 ; a0 = object pixels (header skipped, advanced by src_chunk*2)
 ; d0.w = draw_x, d1.w = y, d3.w = blit_chunks
@@ -1887,7 +1958,8 @@ DrawBobClippedLores:
     lsl.w   d2,d7
 .dbcl_lwm_ok:
     move.l  gfx_current_screen_ptr,a2
-    mulu    #SCREEN_WIDTH320/8*BITPLANES320,d1
+    move.w gfx_pf_row_bytes,d2
+    mulu.w  d2,d1
     add.l   d1,a2
     ext.l   d0
     ror.l   #4,d0
@@ -1909,12 +1981,12 @@ DrawBobClippedLores:
 
     move.w  d3,d7
     add.w   d7,d7                   ; blit_chunks*2
-    move.w  #40,d2
+    move.w  gfx_pf_bpr,d2
     sub.w   d7,d2
     move.w  d2,BLTDMOD(a5)
 
     move.w  d5,d6
-    mulu    #BITPLANES320,d6
+    mulu    gfx_pf_planes,d6
     lsl.w   #6,d6
     or.w    d3,d6
     move.w  d6,BLTSIZE(a5)
@@ -1932,7 +2004,8 @@ DrawBobWithMaskClippedLores:
     lsl.w   d2,d7
 .dbmcl_lwm_ok:
     move.l  gfx_current_screen_ptr,a2
-    mulu    #SCREEN_WIDTH320/8*BITPLANES320,d1
+    move.w gfx_pf_row_bytes,d2
+    mulu.w  d2,d1
     add.l   d1,a2
     ext.l   d0
     ror.l   #4,d0
@@ -1958,13 +2031,13 @@ DrawBobWithMaskClippedLores:
 
     move.w  d3,d7
     add.w   d7,d7
-    move.w  #40,d2
+    move.w  gfx_pf_bpr,d2
     sub.w   d7,d2
     move.w  d2,BLTDMOD(a5)
     move.w  d2,BLTCMOD(a5)
 
     move.w  d5,d6
-    mulu    #BITPLANES320,d6
+    mulu    gfx_pf_planes,d6
     lsl.w   #6,d6
     or.w    d3,d6
     move.w  d6,BLTSIZE(a5)
@@ -1979,7 +2052,7 @@ DrawBobWithMaskClippedLores:
 DrawBobLeftClippedLores:
     move.w  d7,d4
     add.w   d4,d4                   ; full source row bytes
-    mulu    #BITPLANES320,d5         ; interleaved plane rows
+    mulu    gfx_pf_planes,d5         ; interleaved plane rows
     move.w  d5,d6
     mulu    d4,d6
     subq.l  #2,d6
@@ -1987,11 +2060,12 @@ DrawBobLeftClippedLores:
     adda.l  d6,a1
 
     move.l  gfx_current_screen_ptr,a2
-    mulu    #200,d1
+    move.w  gfx_pf_row_bytes,d6
+    mulu    d6,d1
     adda.l  d1,a2
     move.w  d5,d6
     subq.w  #1,d6
-    mulu    #40,d6
+    mulu    gfx_pf_bpr,d6
     adda.l  d6,a2
     move.w  d3,d6
     add.w   d6,d6                   ; visible row bytes
@@ -1999,7 +2073,7 @@ DrawBobLeftClippedLores:
     adda.w  d6,a2
     addq.w  #2,d6
     sub.w   d6,d4                   ; source modulo
-    moveq   #40,d7
+    move.w  gfx_pf_bpr,d7
     sub.w   d6,d7                   ; destination modulo
     move.w  #$FFFF,d6
     lsr.w   d2,d6                   ; remove off-left bits / row carry
@@ -2043,29 +2117,35 @@ DrawBobLeftClippedLores:
 ; Function: PasteBobClipped
 ; Input: 8(a6)=handle, 12(a6)=x, 16(a6)=y, 20(a6)=mode
 ; Output: d0=0
-; Description: Lores-only horizontally clipped PasteBob. Silent no-op when
-;              gfx_current_mode != 0 or the BOB is fully off-screen in X.
-; Notes: mode 0 opaque / 1 masked. No Y clip. Does not call unclipped DrawBob.
+; Description: Clipped PasteBob for mode 0 and mode 1. Silent no-op when the
+;              mode is unsupported or the BOB is fully off the current buffer.
+; Notes: mode 0 opaque / 1 masked. Clips X and Y. Width follows gfx_pf_bpr,
+;        so a scrolling screen clips to its wide display buffer.
 ; -----------------------------------------------------------------------------
     XDEF PasteBobClipped
 PasteBobClipped:
-    link    a6,#0
+    link    a6,#-2
     movem.l d1-d7/a0-a4,-(sp)
     lea     CUSTOM,a5
 
-    tst.w   gfx_current_mode
-    bne     .pbc_done
+    move.w  gfx_current_mode,d6
+    cmp.w   #1,d6
+    bhi     .pbc_done
 
     move.l  8(a6),a1                ; handle
     move.l  12(a6),d0               ; x
     move.l  16(a6),d1               ; y
-    move.l  20(a6),d2               ; mode (keep until after param compute)
+    move.l  20(a6),d2               ; mode
+    move.l  d2,a4                   ; BobClippedY clobbers d2
 
     move.w  18(a1),d4               ; bob_w
     move.w  20(a1),d5               ; height
 
-    ; Paste params clobber d6/d7; preserve mode in a4
-    move.l  d2,a4
+    jsr     BobClippedY
+    beq     .pbc_done
+    move.w  d6,-2(a6)               ; skipped source rows
+
+    ; Paste params clobber d6/d7
     jsr     BobClippedLoresPasteParams
     beq     .pbc_done               ; Z set → no-op
 
@@ -2073,9 +2153,11 @@ PasteBobClipped:
     andi.w  #15,d6
     bne.s   .pbc_left_shift
 
-    ; d0=draw_x d2=src_px d3=blit_chunks d7=full_chunks d5=height
+    ; d0=draw_x d2=src_px d3=blit_chunks d7=full_chunks d5=height d1=draw_y
     move.l  (a1),a0                 ; data_ptr
     addq.l  #4,a0                   ; skip header
+    move.w  -2(a6),d6
+    jsr     BobClippedSkipRows
     move.w  d2,d6
     lsr.w   #4,d6                   ; src_chunk
     add.w   d6,d6                   ; bytes
@@ -2087,8 +2169,6 @@ PasteBobClipped:
     add.w   d4,d4
 
     move.w  #$FFFF,d6
-    ; reload y (param compute left d1 alone, but DrawBob* clobber path uses it)
-    move.l  16(a6),d1
 
     cmpa.l  #0,a4
     bne.s   .pbc_masked
@@ -2099,11 +2179,28 @@ PasteBobClipped:
 .pbc_masked:
     move.l  4(a1),a3                ; mask_ptr
     addq.l  #4,a3
-    move.w  d2,d7
-    lsr.w   #4,d7
-    add.w   d7,d7
-    adda.w  d7,a3
+    move.l  a3,a0
+    move.w  -2(a6),d6
+    jsr     BobClippedSkipRows
+    move.l  a0,a3
+    move.w  d2,d6
+    lsr.w   #4,d6
+    add.w   d6,d6
+    adda.w  d6,a3
+    move.l  (a1),a0
+    addq.l  #4,a0
+    move.w  -2(a6),d6
+    jsr     BobClippedSkipRows
+    move.w  d2,d6
+    lsr.w   #4,d6
+    add.w   d6,d6
+    adda.w  d6,a0
     move.l  a3,a1                   ; A1 = mask for DrawBobWithMaskClippedLores
+    ; SkipRows clobbers d4, and the chunk advance leaves d6 as a byte offset.
+    move.w  d7,d4
+    sub.w   d3,d4
+    add.w   d4,d4                   ; AMOD = (full_chunks - blit_chunks)*2
+    move.w  #$FFFF,d6               ; BLTAFWM
     jsr     DrawBobWithMaskClippedLores
     bra.s   .pbc_done
 
@@ -2112,7 +2209,14 @@ PasteBobClipped:
     move.l  4(a1),a1
     addq.l  #4,a0
     addq.l  #4,a1
-    move.w  d6,d2
+    move.w  d6,d2                   ; crop shift, before skip reuses d6
+    move.w  d2,-(sp)
+    move.w  -2(a6),d6
+    jsr     BobClippedSkipRows
+    exg     a0,a1
+    jsr     BobClippedSkipRows
+    exg     a0,a1
+    move.w  (sp)+,d2
     jsr     DrawBobLeftClippedLores
 
 .pbc_done:
@@ -2125,8 +2229,9 @@ PasteBobClipped:
 ; Function: GetBobBackgroundClipped
 ; Input: 8(a6)=handle, 12(a6)=x, 16(a6)=y
 ; Output: d0=0
-; Description: Lores-only clipped background save into the BOB bg buffer.
-; Notes: No-op when mode != 0, no bg flag, or fully off-screen in X.
+; Description: Clipped background save into the BOB bg buffer.
+; Notes: No-op when mode is not 0 or 1, no bg flag, or fully off-screen.
+;        Y-clipped saves pack the visible rows at the start of the buffer.
 ; -----------------------------------------------------------------------------
     XDEF GetBobBackgroundClipped
 GetBobBackgroundClipped:
@@ -2134,12 +2239,18 @@ GetBobBackgroundClipped:
     movem.l d1-d7/a0-a4,-(sp)
     lea     CUSTOM,a5
 
-    tst.w   gfx_current_mode
-    bne     .gbc_done
+    move.w  gfx_current_mode,d6
+    cmp.w   #1,d6
+    bhi     .gbc_done
 
     move.l  8(a6),a1
     move.w  16(a1),d0
     andi.w  #1,d0
+    beq     .gbc_done
+
+    move.l  16(a6),d1               ; y
+    move.w  20(a1),d5               ; height
+    jsr     BobClippedY
     beq     .gbc_done
 
     move.l  12(a6),d0               ; x
@@ -2148,10 +2259,9 @@ GetBobBackgroundClipped:
     beq     .gbc_done               ; Z → no-op
 
     ; d0=align_x d3=bg_chunks — width for PrepBOB = bg_chunks*16
-    move.l  16(a6),d1               ; y
+    ; d1/d5 already hold the Y-clipped window
     move.w  d3,d4
     lsl.w   #4,d4                   ; width in pixels
-    move.w  20(a1),d5               ; height
     move.l  8(a1),a0                ; bg_ptr
     addq.l  #4,a0                   ; dense pack after header
     jsr     PrepBOB
@@ -2166,7 +2276,7 @@ GetBobBackgroundClipped:
 ; Function: PasteBackgroundClipped
 ; Input: 8(a6)=handle, 12(a6)=x, 16(a6)=y
 ; Output: d0=0
-; Description: Lores-only clipped background restore from the BOB bg buffer.
+; Description: Clipped background restore from the BOB bg buffer.
 ; Notes: Must use the same (x,y) as GetBobBackgroundClipped. Mode/flag/off
 ;        screen no-ops match the save path.
 ; -----------------------------------------------------------------------------
@@ -2176,12 +2286,18 @@ PasteBackgroundClipped:
     movem.l d1-d7/a0-a4,-(sp)
     lea     CUSTOM,a5
 
-    tst.w   gfx_current_mode
-    bne     .pbgc_done
+    move.w  gfx_current_mode,d6
+    cmp.w   #1,d6
+    bhi     .pbgc_done
 
     move.l  8(a6),a1
     move.w  16(a1),d0
     andi.w  #1,d0
+    beq     .pbgc_done
+
+    move.l  16(a6),d1               ; y
+    move.w  20(a1),d5               ; height
+    jsr     BobClippedY
     beq     .pbgc_done
 
     move.l  12(a6),d0               ; x
@@ -2189,10 +2305,8 @@ PasteBackgroundClipped:
     jsr     BobClippedLoresBgParams
     beq     .pbgc_done
 
-    move.l  16(a6),d1               ; y
     move.w  d3,d4
     lsl.w   #4,d4
-    move.w  20(a1),d5
     move.l  8(a1),a0
     addq.l  #4,a0
     jsr     DrawBob                 ; shift 0 at align_x; dense src → screen

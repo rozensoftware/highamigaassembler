@@ -102,6 +102,7 @@ class PropertiesPanel(QWidget):
         self._clear_controls(keep_path=False)
         self._prop_kind.currentIndexChanged.connect(self._on_prop_kind_changed)
         self._prop_opts.atlas_selection_changed.connect(self._on_atlas_selection_changed)
+        self._prop_opts.options_changed.connect(self._on_atlas_options_changed)
 
         if self._selection is not None:
             self._selection.path_selected.connect(self._on_path_selected)
@@ -151,6 +152,7 @@ class PropertiesPanel(QWidget):
         self._prop_hint.hide()
 
     def _on_path_selected(self, path: object) -> None:
+        self._commit_pending_atlas_edits()
         if path is None:
             self._selected = None
             self._clear_controls(keep_path=False)
@@ -348,6 +350,13 @@ class PropertiesPanel(QWidget):
         Applying immediately rebuilds this form and destroys the QListWidget
         while Qt is still inside ``itemChanged`` / ``mouseReleaseEvent``.
         """
+        self._queue_atlas_write()
+
+    def _on_atlas_options_changed(self) -> None:
+        """Queue an atlas option write, including add_word, until the click ends."""
+        self._queue_atlas_write()
+
+    def _queue_atlas_write(self) -> None:
         if self._applying_atlas_frames:
             return
         if str(self._prop_kind.currentData() or "") != "atlas":
@@ -355,6 +364,13 @@ class PropertiesPanel(QWidget):
         if not self._current_entry_path:
             return
         self._atlas_apply_timer.start(0)
+
+    def _commit_pending_atlas_edits(self) -> None:
+        """Write a queued atlas edit before Properties reloads another selection."""
+        if not self._atlas_apply_timer.isActive():
+            return
+        self._atlas_apply_timer.stop()
+        self._flush_atlas_selection()
 
     def _flush_atlas_selection(self) -> None:
         """Write atlas frame checks into #import and refresh the BOBs list."""

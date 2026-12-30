@@ -6,6 +6,21 @@ All notable changes to the HAS (High Assembler) project will be documented in th
 
 ### Added
 
+- **First screen**: each `.scr` and `.sscr` can set `FIRST yes`. The Screen
+  editor and Scrolling screen editor show **First screen**. Checking it clears
+  the tick on every other screen. The game starts that screen. When no screen
+  is marked, the start screen stays the first sorted screen name.
+- **RozGEfAC emulator memory**: **Edit → Preferences → Emulator** sets Chip,
+  Slow, and Fast RAM. **Run in Emulator** passes those sizes to FS-UAE and
+  WinUAE so the started machine matches the chosen memory. The A600 default
+  is 2 MB Chip RAM.
+- **Scrolling screens**: a `.sscr` map is 1 to 4 screens wide and high in
+  `320x256x32` or `640x256x16`. `runtime/sscr_runtime.has` bakes the tiles,
+  scrolls 1 to 8 pixels per frame, centers with `SscrCenterOn`, and clamps at
+  the map edge. The map stays single-buffered; the visible screen stays
+  double-buffered. `BlitTile` stamps mode 1 tiles as well as lores. RozGEfAC
+  **Add Asset…** Kind **Scrolling screen** writes `assets/<name>.sscr`. See
+  [SSCR_FILE.md](SSCR_FILE.md).
 - **Screen Empty prefabs**: the **BOBs** dock always lists **Empty** first.
   Drag or click-place it on a `.scr` screen as a named rectangle. Move, scale,
   and edit Name / Active / X / Y / W / H. FORMAT 3 stores `EMPTY` records.
@@ -29,6 +44,21 @@ All notable changes to the HAS (High Assembler) project will be documented in th
 
 ### Fixed
 
+- **BOB edge clip**: a BOB or animation that crosses a screen edge stays
+  partly visible. Screen and scrolling-screen paste use `PasteBobClipped`,
+  which clips left, right, top, and bottom on `320x256x32` and `640x256x16`.
+- **Scrolling screen palette preview**: the Scrolling screen editor fills the
+  backdrop from the palette the generated show loads, and the color-register
+  list shows those swatches. `COLOR 0` matches the Amiga background instead of
+  a stand-in gray.
+- **Atlas `add_word` in Properties**: checking `add_word` on a linked atlas
+  writes the `#import` immediately. Selecting that atlas again keeps the
+  checkbox set. Other atlas option controls in Properties save the same way.
+- **Scrolling screen asset paths**: a `.sscr` under `assets/` can name a
+  tileset or BOB with either a path beside the document or a project-relative
+  path such as `assets/player.png`. The Scrolling screen editor saves BOB and
+  ANIM sources relative to the document, so Build Project can export placed
+  objects.
 - **Centered BOB Spot**: `BobSpotX` uses the visible frame width, not the
   padded blit width. Animation frames of different sizes, including `add_word`
   imports, stay on the same Spot instead of shifting sideways.

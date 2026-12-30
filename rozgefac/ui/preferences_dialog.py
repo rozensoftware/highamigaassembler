@@ -26,9 +26,17 @@ from rozgefac.services.emulator_launch import (
     emulator_default_binary_name,
 )
 from rozgefac.services.ide_settings import (
+    CHIP_MEMORY_KB_CHOICES,
+    FAST_MEMORY_KB_CHOICES,
+    SLOW_MEMORY_KB_CHOICES,
     IdeSettings,
+    default_chip_memory_kb,
     load_ide_settings,
+    memory_kb_label,
+    normalize_chip_memory_kb,
     normalize_emulator_backend,
+    normalize_fast_memory_kb,
+    normalize_slow_memory_kb,
 )
 from rozgefac.services.toolchain import ToolchainConfig, load_app_toolchain
 from rozgefac.ui.toolchain_dialog import ToolchainForm
@@ -143,6 +151,22 @@ class PreferencesDialog(QDialog):
             self._model.setCurrentIndex(midx)
         else:
             self._model.setEditText(ide.emulator_amiga_model or "A600")
+        model_name = self._model.currentText().strip() or "A600"
+        self._chip_memory = self._memory_combo(
+            CHIP_MEMORY_KB_CHOICES,
+            normalize_chip_memory_kb(ide.emulator_chip_memory_kb, model_name),
+        )
+        self._slow_memory = self._memory_combo(
+            SLOW_MEMORY_KB_CHOICES,
+            normalize_slow_memory_kb(ide.emulator_slow_memory_kb),
+        )
+        self._fast_memory = self._memory_combo(
+            FAST_MEMORY_KB_CHOICES,
+            normalize_fast_memory_kb(ide.emulator_fast_memory_kb),
+        )
+        self._chip_memory.setToolTip("Chip RAM used by the custom chips and the CPU.")
+        self._slow_memory.setToolTip("Slow RAM (bogo RAM) at $C00000, typically trapdoor memory.")
+        self._fast_memory.setToolTip("Zorro II Fast RAM. The CPU can use it without chipset contention.")
         self._kbd_joy = QCheckBox("Cursor keys + Ctrl as joystick (port 1)")
         self._kbd_joy.setChecked(bool(ide.emulator_keyboard_joystick))
         self._kbd_joy.setToolTip(
@@ -172,14 +196,19 @@ class PreferencesDialog(QDialog):
             ),
         )
         e_form.addRow("Amiga model", self._model)
+        e_form.addRow("Chip RAM", self._chip_memory)
+        e_form.addRow("Slow RAM", self._slow_memory)
+        e_form.addRow("Fast RAM", self._fast_memory)
         e_form.addRow("Keyboard joystick", self._kbd_joy)
         e_form.addRow("Extra args", self._extra)
         e_layout.addLayout(e_form)
         e_hint = QLabel(
             "Linux: FS-UAE or native WinUAE (deb / PATH). Switching Emulator updates Path "
-            "from the saved value or the system install on PATH. Run → Run in Emulator builds "
-            "an ADF and kill-and-relaunches the IDE-owned process. Keyboard joystick uses host "
-            "cursor keys and Right Ctrl/Alt as fire (not Left Ctrl on most layouts)."
+            "from the saved value or the system install on PATH. Chip, Slow, and Fast RAM "
+            "are passed to the emulator when the machine starts. Changing Amiga model sets "
+            "Chip RAM to that model's stock size. Run → Run in Emulator builds an ADF and "
+            "kill-and-relaunches the IDE-owned process. Keyboard joystick uses host cursor "
+            "keys and Right Ctrl/Alt as fire (not Left Ctrl on most layouts)."
         )
         e_hint.setWordWrap(True)
         e_layout.addWidget(e_hint)
@@ -190,6 +219,7 @@ class PreferencesDialog(QDialog):
         self._backend.setCurrentIndex(bidx if bidx >= 0 else 0)
         self._apply_emu_path(backend, discover=True)
         self._backend.currentIndexChanged.connect(self._on_emulator_backend_changed)
+        self._model.currentTextChanged.connect(self._on_emulator_model_changed)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -230,9 +260,29 @@ class PreferencesDialog(QDialog):
             emulator_winuae=self._emu_paths.get("winuae", "").strip(),
             emulator_kickstart=self._kickstart.text().strip(),
             emulator_amiga_model=(self._model.currentText().strip() or "A600"),
+            emulator_chip_memory_kb=int(self._chip_memory.currentData()),
+            emulator_slow_memory_kb=int(self._slow_memory.currentData()),
+            emulator_fast_memory_kb=int(self._fast_memory.currentData()),
             emulator_keyboard_joystick=self._kbd_joy.isChecked(),
             emulator_extra_args=self._extra.text().strip(),
         )
+
+    def _memory_combo(self, choices: tuple[int, ...], selected_kb: int) -> QComboBox:
+        combo = QComboBox()
+        for kb in choices:
+            combo.addItem(memory_kb_label(kb), kb)
+        index = combo.findData(selected_kb)
+        combo.setCurrentIndex(index if index >= 0 else 0)
+        return combo
+
+    def _on_emulator_model_changed(self, text: str) -> None:
+        key = (text or "").strip().upper()
+        if key not in {"A500", "A600", "A1200", "A4000"}:
+            return
+        chip = default_chip_memory_kb(key)
+        index = self._chip_memory.findData(chip)
+        if index >= 0:
+            self._chip_memory.setCurrentIndex(index)
 
     def toolchain_config(self) -> ToolchainConfig:
         return self._toolchain.current_config()

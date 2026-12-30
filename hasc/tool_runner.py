@@ -89,3 +89,7 @@ def tiled_map_importer() -> None:
 
 def scr_export() -> None:
     _run_tool("scr_export.py")
+
+
+def sscr_export() -> None:
+    _run_tool("sscr_export.py")
