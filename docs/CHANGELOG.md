@@ -6,6 +6,9 @@ All notable changes to the HAS (High Assembler) project will be documented in th
 
 ### Added
 
+- **RozGEfAC Grey White theme**: **Tools → Theme → grey-white** or
+  `--theme grey-white` uses a light grey chrome with white editors. The
+  default remains `rozgefac-dark`.
 - **First screen**: each `.scr` and `.sscr` can set `FIRST yes`. The Screen
   editor and Scrolling screen editor show **First screen**. Checking it clears
   the tick on every other screen. The game starts that screen. When no screen

@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from rozgefac.core.plugin_api import HostAPI
+from rozgefac.core.theme import token_str
 from rozgefac.plugins.builtin_scr_editor.editor import (
     PAL_TICK_MS,
     PlacedBob,
@@ -173,12 +174,11 @@ class SscrEditor(QWidget):
         root.addLayout(side, 0)
         self._error = QLabel("")
         self._error.setWordWrap(True)
-        self._error.setStyleSheet("color: #e07070;")
         side.addWidget(self._error)
         self._selection = QLabel("Selected: nothing")
         self._selection.setWordWrap(True)
-        self._selection.setStyleSheet("color: #8ec8ff;")
         side.addWidget(self._selection)
+        self.apply_theme_tokens(host.theme.tokens)
 
         form_box = QGroupBox("Scrolling screen")
         form = QFormLayout(form_box)
@@ -268,6 +268,13 @@ class SscrEditor(QWidget):
         if self._screen_edit is not None:
             self._screen_edit.set_active_editor(self)
         self._refresh_selection_label()
+
+    def apply_theme_tokens(self, tokens: dict | None = None) -> None:
+        tokens = tokens or {}
+        error = token_str(tokens, "fg_error", token_str(tokens, "danger", "#e07070"))
+        status = token_str(tokens, "fg_status", "#8ec8ff")
+        self._error.setStyleSheet(f"color: {error};")
+        self._selection.setStyleSheet(f"color: {status};")
 
     def is_dirty(self) -> bool:
         return self._dirty

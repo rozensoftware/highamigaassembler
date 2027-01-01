@@ -50,7 +50,7 @@ description: >-
 1. New UI → plugins under `rozgefac/plugins/`.
 2. HostAPI `register_panel` / `register_editor` / `register_action`.
 3. Decode via `services/assets.py` / `audio.py`; registry via `asset_registry.py`.
-4. Themes: `themes/<name>/` tokens + QSS.
+4. Themes: `themes/<name>/` tokens + QSS. Packs: `rozgefac-dark` (default) and `grey-white`. Switch with **Tools → Theme** or `--theme grey-white`.
 5. Build only through `HasBuildService`.
 
 ## CPU Debug (Musashi)

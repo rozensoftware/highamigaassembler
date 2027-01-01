@@ -90,6 +90,9 @@ class ProjectPanel(QWidget):
         if self._selection is not None:
             self._selection.notify_project_changed()
 
+    def apply_theme_tokens(self, _tokens: dict | None = None) -> None:
+        self.refresh()
+
     def refresh(self) -> None:
         self._model.clear()
         project = self._host.project

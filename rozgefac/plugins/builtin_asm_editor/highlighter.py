@@ -6,6 +6,8 @@ import re
 
 from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat
 
+from rozgefac.core.theme import token_str
+
 # Mirrored from vscode-highamigassembler tmLanguage #pseudo-ops / #instructions.
 PSEUDO_OPS = (
     "dc|dcb|ds|even|cnop|section|xdef|xref|equ|set|org|end|incbin|rept|endr|"
@@ -31,8 +33,12 @@ class AsmSyntaxHighlighter(QSyntaxHighlighter):
 
     def __init__(self, document, theme_tokens: dict | None = None) -> None:
         super().__init__(document)
-        tokens = theme_tokens or {}
         self._rules: list[tuple[re.Pattern[str], QTextCharFormat]] = []
+        self.apply_theme_tokens(theme_tokens)
+
+    def apply_theme_tokens(self, theme_tokens: dict | None = None) -> None:
+        tokens = theme_tokens or {}
+        self._rules = []
 
         def fmt(
             color: str,
@@ -49,14 +55,14 @@ class AsmSyntaxHighlighter(QSyntaxHighlighter):
             return f
 
         # Align with VS Code HAS asm theme scopes (instructions vs muted pseudo-ops).
-        comment = tokens.get("fg_muted", "#6A9955")
-        string_c = tokens.get("success", "#CE9178")
-        insn = "#3FA34D"
-        pseudo = "#B5CEA8"
-        register = tokens.get("amiga_blue", "#9CDCFE")
-        label_c = tokens.get("accent", "#e8a838")
-        number = "#d4c08a"
-        suffix_c = tokens.get("fg_primary", "#e6e2d6")
+        comment = token_str(tokens, "fg_muted", "#6A9955")
+        string_c = token_str(tokens, "success", "#CE9178")
+        insn = token_str(tokens, "syn_insn", "#3FA34D")
+        pseudo = token_str(tokens, "syn_pseudo", "#B5CEA8")
+        register = token_str(tokens, "amiga_blue", "#9CDCFE")
+        label_c = token_str(tokens, "accent", "#e8a838")
+        number = token_str(tokens, "syn_number", "#d4c08a")
+        suffix_c = token_str(tokens, "fg_primary", "#e6e2d6")
 
         # Order: comment, string, pseudo, insn, suffix, reg, label, number
         patterns: list[tuple[str, QTextCharFormat]] = [
@@ -74,6 +80,7 @@ class AsmSyntaxHighlighter(QSyntaxHighlighter):
         ]
         for pattern, format_ in patterns:
             self._rules.append((re.compile(pattern), format_))
+        self.rehighlight()
 
     def highlightBlock(self, text: str) -> None:  # noqa: N802 — Qt API
         for regex, format_ in self._rules:

@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from rozgefac.core.plugin_api import HostAPI
+from rozgefac.core.theme import token_str
 from rozgefac.services.bob_prefabs import BOB_MIME, BobPrefab, list_bob_prefabs, prefab_from_mime
 
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -145,8 +146,8 @@ class AnimEditor(QWidget):
 
         self._error = QLabel("")
         self._error.setWordWrap(True)
-        self._error.setStyleSheet("color: #e07070;")
         side.addWidget(self._error)
+        self.apply_theme_tokens(host.theme.tokens)
 
         form_box = QGroupBox("Animation")
         form = QFormLayout(form_box)
@@ -212,6 +213,11 @@ class AnimEditor(QWidget):
         self._load_from_disk()
         if self._anim_edit is not None:
             self._anim_edit.set_active_editor(self)
+
+    def apply_theme_tokens(self, tokens: dict | None = None) -> None:
+        tokens = tokens or {}
+        error = token_str(tokens, "fg_error", token_str(tokens, "danger", "#e07070"))
+        self._error.setStyleSheet(f"color: {error};")
 
     def is_dirty(self) -> bool:
         return self._dirty

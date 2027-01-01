@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from rozgefac.core.plugin_api import HostAPI
+from rozgefac.core.theme import token_str
 
 from .highlighter import HasSyntaxHighlighter
 
@@ -59,10 +60,23 @@ class HasCodeEdit(QPlainTextEdit):
         super().__init__(parent)
         self._breakpoints: set[int] = set()
         self._current_line: int | None = None
+        self._gutter_bg = QColor("#282c34")
+        self._gutter_fg = QColor("#8c96a0")
+        self._gutter_active = QColor("#ffc850")
+        self._current_line_bg = QColor("#3c4628")
         self._line_number_area = _LineNumberArea(self)
         self.blockCountChanged.connect(self._update_line_number_area_width)
         self.updateRequest.connect(self._update_line_number_area)
         self._update_line_number_area_width(0)
+
+    def apply_theme_tokens(self, tokens: dict | None = None) -> None:
+        tokens = tokens or {}
+        self._gutter_bg = QColor(token_str(tokens, "bg_gutter", "#282c34"))
+        self._gutter_fg = QColor(token_str(tokens, "fg_gutter", "#8c96a0"))
+        self._gutter_active = QColor(token_str(tokens, "fg_line_active", "#ffc850"))
+        self._current_line_bg = QColor(token_str(tokens, "bg_current_line", "#3c4628"))
+        self._highlight_current_line()
+        self._line_number_area.update()
 
     def breakpoints(self) -> set[int]:
         return set(self._breakpoints)
@@ -116,7 +130,7 @@ class HasCodeEdit(QPlainTextEdit):
 
     def line_number_area_paint_event(self, event) -> None:
         painter = QPainter(self._line_number_area)
-        painter.fillRect(event.rect(), QColor(40, 44, 52))
+        painter.fillRect(event.rect(), self._gutter_bg)
         block = self.firstVisibleBlock()
         block_number = block.blockNumber()
         top = int(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
@@ -133,9 +147,9 @@ class HasCodeEdit(QPlainTextEdit):
                     cy = top + self.fontMetrics().height() // 2
                     painter.drawEllipse(cx - r, cy - r, r * 2, r * 2)
                 # Line number
-                painter.setPen(QColor(140, 150, 160))
+                painter.setPen(self._gutter_fg)
                 if line == self._current_line:
-                    painter.setPen(QColor(255, 200, 80))
+                    painter.setPen(self._gutter_active)
                 painter.drawText(
                     14,
                     top,
@@ -155,7 +169,7 @@ class HasCodeEdit(QPlainTextEdit):
             block = self.document().findBlockByNumber(self._current_line - 1)
             if block.isValid():
                 sel = QTextEdit.ExtraSelection()
-                sel.format.setBackground(QColor(60, 70, 40))
+                sel.format.setBackground(self._current_line_bg)
                 sel.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
                 sel.cursor = QTextCursor(block)
                 sel.cursor.clearSelection()
@@ -172,13 +186,15 @@ class PlainTextEditor(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self._editor = HasCodeEdit()
+        self._editor.apply_theme_tokens(host.theme.tokens)
         font = QFont(host.theme.tokens.get("font_mono", "monospace"))
         font.setPointSize(11)
         self._editor.setFont(font)
         layout.addWidget(self._editor)
 
+        self._highlighter: HasSyntaxHighlighter | None = None
         if self.path.suffix.lower() == ".has":
-            HasSyntaxHighlighter(self._editor.document(), host.theme.tokens)
+            self._highlighter = HasSyntaxHighlighter(self._editor.document(), host.theme.tokens)
 
         if self.path.is_file():
             try:
@@ -203,6 +219,15 @@ class PlainTextEditor(QWidget):
             dbg.stopped.connect(self._on_debug_stopped)
             dbg.session_ended.connect(self._on_session_ended)
             dbg.line_maps_changed.connect(self._on_line_maps_changed)
+
+    def apply_theme_tokens(self, tokens: dict | None = None) -> None:
+        tokens = tokens or {}
+        font = QFont(str(tokens.get("font_mono", "monospace")))
+        font.setPointSize(11)
+        self._editor.setFont(font)
+        self._editor.apply_theme_tokens(tokens)
+        if self._highlighter is not None:
+            self._highlighter.apply_theme_tokens(tokens)
 
     def _on_modified(self, modified: bool) -> None:
         self._dirty = modified

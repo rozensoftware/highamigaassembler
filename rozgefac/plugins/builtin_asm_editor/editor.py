@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from rozgefac.core.plugin_api import HostAPI
+from rozgefac.core.theme import token_str
 
 from .highlighter import AsmSyntaxHighlighter
 
@@ -37,12 +38,23 @@ class AsmCodeEdit(QPlainTextEdit):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        self._gutter_bg = QColor("#2a2a2e")
+        self._gutter_fg = QColor("#888888")
+        self._cursor_line_bg = QColor("#32323a")
         self._line_number_area = _LineNumberArea(self)
         self.blockCountChanged.connect(self._update_line_number_area_width)
         self.updateRequest.connect(self._update_line_number_area)
         self.cursorPositionChanged.connect(self._highlight_current_line)
         self._update_line_number_area_width(0)
         self._highlight_current_line()
+
+    def apply_theme_tokens(self, tokens: dict | None = None) -> None:
+        tokens = tokens or {}
+        self._gutter_bg = QColor(token_str(tokens, "bg_gutter", "#2a2a2e"))
+        self._gutter_fg = QColor(token_str(tokens, "fg_gutter", "#888888"))
+        self._cursor_line_bg = QColor(token_str(tokens, "bg_cursor_line", "#32323a"))
+        self._highlight_current_line()
+        self._line_number_area.update()
 
     def line_number_area_width(self) -> int:
         digits = max(2, len(str(max(1, self.blockCount()))))
@@ -68,14 +80,14 @@ class AsmCodeEdit(QPlainTextEdit):
 
     def line_number_area_paint_event(self, event) -> None:  # noqa: ANN001
         painter = QPainter(self._line_number_area)
-        painter.fillRect(event.rect(), QColor("#2a2a2e"))
+        painter.fillRect(event.rect(), self._gutter_bg)
         block = self.firstVisibleBlock()
         block_number = block.blockNumber()
         top = int(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
         bottom = top + int(self.blockBoundingRect(block).height())
         while block.isValid() and top <= event.rect().bottom():
             if block.isVisible() and bottom >= event.rect().top():
-                painter.setPen(QColor("#888888"))
+                painter.setPen(self._gutter_fg)
                 painter.drawText(
                     0,
                     top,
@@ -93,7 +105,7 @@ class AsmCodeEdit(QPlainTextEdit):
         extras: list[QTextEdit.ExtraSelection] = []
         if not self.isReadOnly():
             sel = QTextEdit.ExtraSelection()
-            sel.format.setBackground(QColor("#32323a"))
+            sel.format.setBackground(self._cursor_line_bg)
             sel.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
             sel.cursor = self.textCursor()
             sel.cursor.clearSelection()
@@ -109,12 +121,13 @@ class AsmEditor(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self._editor = AsmCodeEdit()
+        self._editor.apply_theme_tokens(host.theme.tokens)
         font = QFont(host.theme.tokens.get("font_mono", "monospace"))
         font.setPointSize(11)
         self._editor.setFont(font)
         layout.addWidget(self._editor)
 
-        AsmSyntaxHighlighter(self._editor.document(), host.theme.tokens)
+        self._highlighter = AsmSyntaxHighlighter(self._editor.document(), host.theme.tokens)
 
         if self.path.is_file():
             try:
@@ -126,6 +139,14 @@ class AsmEditor(QWidget):
         self._editor.setPlainText(text)
         self._editor.document().setModified(False)
         self._editor.document().modificationChanged.connect(self._on_modified)
+
+    def apply_theme_tokens(self, tokens: dict | None = None) -> None:
+        tokens = tokens or {}
+        font = QFont(str(tokens.get("font_mono", "monospace")))
+        font.setPointSize(11)
+        self._editor.setFont(font)
+        self._editor.apply_theme_tokens(tokens)
+        self._highlighter.apply_theme_tokens(tokens)
 
     def _on_modified(self, modified: bool) -> None:
         tabs = self._host.main_window.centralWidget()

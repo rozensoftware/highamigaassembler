@@ -21,7 +21,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--theme",
         default=None,
-        help="Theme pack name (default: rozgefac-dark)",
+        help="Theme pack name (default: rozgefac-dark; also grey-white)",
     )
     args = parser.parse_args(argv)
 

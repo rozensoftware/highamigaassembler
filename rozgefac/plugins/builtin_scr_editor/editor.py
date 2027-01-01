@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 )
 
 from rozgefac.core.plugin_api import HostAPI
+from rozgefac.core.theme import token_str
 from rozgefac.services.atlas_xml import list_atlas_sprites, resolve_atlas_companion_png
 from rozgefac.services.bob_prefabs import (
     BOB_MIME,
@@ -540,12 +541,10 @@ class ScrEditor(QWidget):
 
         self._error = QLabel("")
         self._error.setWordWrap(True)
-        self._error.setStyleSheet("color: #e07070;")
         side.addWidget(self._error)
 
         self._selection = QLabel("Selected: nothing")
         self._selection.setWordWrap(True)
-        self._selection.setStyleSheet("color: #8ec8ff;")
         side.addWidget(self._selection)
 
         form_box = QGroupBox("Screen")
@@ -591,7 +590,7 @@ class ScrEditor(QWidget):
         form.addRow(self._show_anim)
         self._bob_warning = QLabel("")
         self._bob_warning.setWordWrap(True)
-        self._bob_warning.setStyleSheet("color: #d0b060;")
+        self.apply_theme_tokens(host.theme.tokens)
         form.addRow(self._bob_warning)
         side.addWidget(form_box)
 
@@ -660,6 +659,15 @@ class ScrEditor(QWidget):
         if self._screen_edit is not None:
             self._screen_edit.set_active_editor(self)
         self._refresh_selection_label()
+
+    def apply_theme_tokens(self, tokens: dict | None = None) -> None:
+        tokens = tokens or {}
+        error = token_str(tokens, "fg_error", token_str(tokens, "danger", "#e07070"))
+        status = token_str(tokens, "fg_status", "#8ec8ff")
+        warning = token_str(tokens, "fg_warning", "#d0b060")
+        self._error.setStyleSheet(f"color: {error};")
+        self._selection.setStyleSheet(f"color: {status};")
+        self._bob_warning.setStyleSheet(f"color: {warning};")
 
     def is_dirty(self) -> bool:
         return self._dirty

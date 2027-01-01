@@ -62,3 +62,11 @@ class ThemeEngine:
     def color(self, token: str, fallback: str = "#ffffff") -> str:
         value = self._tokens.get(token, fallback)
         return str(value) if value is not None else fallback
+
+
+def token_str(tokens: dict[str, Any] | None, key: str, fallback: str) -> str:
+    """Return a theme token as text, or ``fallback`` when the token is missing."""
+    if not tokens:
+        return fallback
+    value = tokens.get(key, fallback)
+    return str(value) if value is not None else fallback

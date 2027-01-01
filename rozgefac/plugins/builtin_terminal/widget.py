@@ -20,9 +20,10 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QWidget
 
 from rozgefac.core.plugin_api import HostAPI
+from rozgefac.core.theme import token_str
 from rozgefac.services.terminal_session import TerminalSession, TerminalSessionError
 
-_NAMED_COLORS = {
+_NAMED_COLORS_DARK = {
     "black": "#000000",
     "red": "#cd3131",
     "green": "#0dbc79",
@@ -41,6 +42,27 @@ _NAMED_COLORS = {
     "brightmagenta": "#d670d6",
     "brightcyan": "#29b8db",
     "brightwhite": "#ffffff",
+}
+
+_NAMED_COLORS_LIGHT = {
+    "black": "#2c2c30",
+    "red": "#b42318",
+    "green": "#1f7a32",
+    "brown": "#8a6d00",
+    "yellow": "#8a6d00",
+    "blue": "#1d4f91",
+    "magenta": "#8a2a8a",
+    "cyan": "#0e6e82",
+    "white": "#5a5a62",
+    "brightblack": "#6a6a72",
+    "brightred": "#d92d20",
+    "brightgreen": "#2f9e44",
+    "brightbrown": "#a07a00",
+    "brightyellow": "#a07a00",
+    "brightblue": "#2463b0",
+    "brightmagenta": "#a33aa3",
+    "brightcyan": "#1488a0",
+    "brightwhite": "#1a1a1e",
 }
 
 _CSI_KEYS = {
@@ -69,10 +91,16 @@ _CSI_KEYS = {
 }
 
 
-def _parse_color(value: str, fallback: QColor) -> QColor:
+def _named_colors(scheme: str) -> dict[str, str]:
+    if scheme == "light":
+        return _NAMED_COLORS_LIGHT
+    return _NAMED_COLORS_DARK
+
+
+def _parse_color(value: str, fallback: QColor, named_colors: dict[str, str] | None = None) -> QColor:
     if not value or value == "default":
         return fallback
-    named = _NAMED_COLORS.get(value)
+    named = (named_colors or _NAMED_COLORS_DARK).get(value)
     if named is not None:
         return QColor(named)
     if len(value) == 6:
@@ -100,23 +128,28 @@ class TerminalView(QWidget):
         self._sel_end: Optional[tuple[int, int]] = None
         self._selecting = False
 
-        tokens = host.theme.tokens
-        self._bg = QColor(str(tokens.get("bg_input", "#12151a")))
-        self._fg = QColor(str(tokens.get("fg_primary", "#e6e2d6")))
-        self._sel_bg = QColor(str(tokens.get("amiga_blue", "#0055aa")))
+        self.apply_theme_tokens(host.theme.tokens)
 
-        font = QFont(str(tokens.get("font_mono", "monospace")))
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
+        self.setCursor(Qt.CursorShape.IBeamCursor)
+        self.setMinimumSize(self._cell_w * 20, self._cell_h * 4)
+
+    def apply_theme_tokens(self, tokens: dict | None = None) -> None:
+        tokens = tokens or {}
+        self._bg = QColor(token_str(tokens, "bg_input", "#12151a"))
+        self._fg = QColor(token_str(tokens, "fg_primary", "#e6e2d6"))
+        self._sel_bg = QColor(token_str(tokens, "amiga_blue", "#0055aa"))
+        self._sel_fg = QColor(token_str(tokens, "fg_selection", token_str(tokens, "fg_primary", "#e6e2d6")))
+        self._named_colors = _named_colors(token_str(tokens, "terminal_scheme", "dark"))
+        font = QFont(token_str(tokens, "font_mono", "monospace"))
         font.setPointSize(10)
         font.setStyleHint(QFont.StyleHint.Monospace)
         self.setFont(font)
         self._metrics = QFontMetrics(font)
         self._cell_w = max(1, self._metrics.horizontalAdvance("M"))
         self._cell_h = max(1, self._metrics.height())
-
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
-        self.setCursor(Qt.CursorShape.IBeamCursor)
-        self.setMinimumSize(self._cell_w * 20, self._cell_h * 4)
+        self.update()
 
     @property
     def session(self) -> Optional[TerminalSession]:
@@ -233,14 +266,14 @@ class TerminalView(QWidget):
             for col in range(self._screen.columns):
                 cell = line[col]
                 x = col * self._cell_w
-                fg = _parse_color(str(cell.fg), self._fg)
-                bg = _parse_color(str(cell.bg), self._bg)
+                fg = _parse_color(str(cell.fg), self._fg, self._named_colors)
+                bg = _parse_color(str(cell.bg), self._bg, self._named_colors)
                 if cell.reverse:
                     fg, bg = bg, fg
                 selected = sel is not None and self._cell_selected(row, col, sel)
                 if selected:
                     bg = self._sel_bg
-                    fg = self._fg
+                    fg = self._sel_fg
                 if bg != self._bg or selected:
                     painter.fillRect(x, y, self._cell_w, self._cell_h, bg)
                 if show_cursor and row == cursor.y and col == cursor.x:

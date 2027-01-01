@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QTabWidget,
+    QWidget,
 )
 
 from rozgefac.core.plugin_api import ActionContribution, EditorContribution, PanelContribution
@@ -602,9 +603,24 @@ class MainWindow(QMainWindow):
     def _apply_theme(self, name: str) -> None:
         try:
             self._core.theme.apply(name)
+            self._reapply_theme_tokens()
             self.set_status(f"Theme: {name}")
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "Theme", str(exc))
+
+    def _reapply_theme_tokens(self) -> None:
+        tokens = self._core.theme.tokens
+        seen: set[int] = set()
+        widgets: list[QWidget] = list(self.iter_document_widgets())
+        widgets.extend(self.findChildren(QWidget))
+        for widget in widgets:
+            ident = id(widget)
+            if ident in seen:
+                continue
+            seen.add(ident)
+            apply = getattr(widget, "apply_theme_tokens", None)
+            if callable(apply):
+                apply(tokens)
 
     def _about(self) -> None:
         from .about import AboutDialog
