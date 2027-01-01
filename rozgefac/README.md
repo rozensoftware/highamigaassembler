@@ -8,6 +8,8 @@ workflow. HAS remains usable independently from the command line. Linux is the
 current development platform; the same PySide6 codebase is intended to run on
 Windows later.
 
+![RozGEfAC Screen editor with the tilemap canvas, BOBs dock, and asset properties](editorscreenshot.png)
+
 ## Features (through step 4)
 
 - Themed dock host + plugins (Welcome, Project, Properties, HAS editor, **Screen** editor, **Scrolling screen** editor, **Animation** editor, **BOBs**, **68000 Assembly** editor, Build Log, **Terminal**, **Search Results**, CPU Debug). **Tools → Theme** switches `rozgefac-dark` (default) and `grey-white`. Launch with `--theme grey-white` for the light pack

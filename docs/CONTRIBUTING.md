@@ -4,7 +4,7 @@ Thank you for your interest in contributing to the HAS (High Assembler) project!
 
 ## Project Status
 
-**Version 1.0 - Active development**
+**Version 1.1 - Active development**
 
 Bug reports, documentation improvements, examples, and regression fixes are
 welcome. Discuss proposals that expand compiler behavior before implementation.

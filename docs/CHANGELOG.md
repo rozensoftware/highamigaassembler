@@ -4,6 +4,8 @@ All notable changes to the HAS (High Assembler) project will be documented in th
 
 ## [Unreleased]
 
+## [1.1] - 2027-01-01
+
 ### Added
 
 - **RozGEfAC Grey White theme**: **Tools → Theme → grey-white** or

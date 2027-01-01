@@ -1,3 +1,3 @@
 """High Assembler 68000 (hasc) Python package"""
 
-__version__ = "1.0"
+__version__ = "1.1"

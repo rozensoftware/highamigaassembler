@@ -10,7 +10,7 @@
 
 ### Project Identity
 - **Name**: HAS (High Assembler)
-- **Version**: 1.0 (active development)
+- **Version**: 1.1 (active development)
 - **Language**: Python 3.8+
 - **Target**: Motorola 68000 assembly (Amiga), with an opt-in 68020 CPU target (see below)
 - **Output**: Standard assembly compatible with `vasm` + `vlink`
