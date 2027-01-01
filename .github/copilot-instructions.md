@@ -19,7 +19,7 @@
 - HAS compiles to two supported CPU targets via `--cpu`: `68000` (default, stock Amiga baseline) and `68020` (accelerated/A1200+, opt-in).
 - `hasc/target.py` (`TargetSpec`/`CpuTarget`) is the single source of truth for capability flags (`supports_scaled_index`, `supports_full_index_extension`, `supports_memory_indirect`) - branch on these, never on ad-hoc CPU string checks.
 - **Any future bug fix, codegen modification, or feature extension must be considered and validated against BOTH `--cpu 68000` and `--cpu 68020`** - not just the default target. The 68000 default output path must stay stable/unaffected by 68020-only work unless a change is explicitly intended to alter it.
-- See [docs/CPU_68020_IMPLEMENTATION_PLAN.md](docs/CPU_68020_IMPLEMENTATION_PLAN.md) for the phased 68020 roadmap and current status.
+- See [docs/CPU_68020_IMPLEMENTATION_PLAN.md](docs/CPU_68020_IMPLEMENTATION_PLAN.md) for the 68020 target capability reference.
 
 ### Memory Type Policy (chip RAM vs fast RAM)
 - Default to plain `data`/`bss` sections (fast RAM, `DATA`/`BSS`) for **all** data.
@@ -62,7 +62,7 @@
 # Basic: compile HAS source to assembly
 python3 -m hasc.cli input.has -o output.s
 
-# With Python code generation (Phase 4)
+# With Python code generation
 python3 -m hasc.cli input.has --generate generator.py -o output.s
 
 # Skip validation (for testing parser)

@@ -10,7 +10,7 @@ Windows later.
 
 ![RozGEfAC Screen editor with the tilemap canvas, BOBs dock, and asset properties](editorscreenshot.png)
 
-## Features (through step 4)
+## Features
 
 - Themed dock host + plugins (Welcome, Project, Properties, HAS editor, **Screen** editor, **Scrolling screen** editor, **Animation** editor, **BOBs**, **68000 Assembly** editor, Build Log, **Terminal**, **Search Results**, CPU Debug). **Tools → Theme** switches `rozgefac-dark` (default) and `grey-white`. Launch with `--theme grey-white` for the light pack
 - **Find** — **Edit → Find…** (Ctrl+F) in a text editor. A selected phrase is copied into the dialog. Unchecked **Search in all text files in the project** searches only the open editor; checked searches `.has`, `.s`, `.md`, `.txt`, `.json`, `.toml`, `.mk`, and `Makefile` (open dirty buffers are searched in memory). **Find** starts at the beginning; **Next** or **F3** continues and wraps. Matches are selected in the editor. The bottom **Search Results** dock lists every hit; click a row to open that file and select the phrase. F3 is left to the Terminal when the terminal has focus

@@ -2058,15 +2058,15 @@ vasmm68k_mot -m68020 -Fhunkexe -o out-68020.o out-68020.s
 
 Only `68000` and `68020` are accepted by `--cpu`. When compiling for 68020, the following optimizations are applied:
 
-##### Scaled Indexed Addressing (Phases 0–2)
+##### Scaled Indexed Addressing
 
 Dynamic array, typed-pointer, struct-array, two-dimensional, and address-of paths
 may use scaled `.l` indexes (`*2`, `*4`, or `*8`) where legal:
 
-- **Phase 0 (Scaled `.l` indexes):** Basic scaled indexes (`a0,d1.l*2`)
-- **Phase 1 (Full-extension displacements):** Out-of-range displacements up to ±32KB
+- Basic scaled indexes (`a0,d1.l*2`)
+- Full-extension displacements up to ±32KB
   (e.g., `1000(a0,d1.l*4)` instead of separate `add.l` arithmetic)
-- **Phase 2 (`.w` index sizing):** Compile-time-constant indexes in 16-bit range emit
+- Compile-time-constant indexes in 16-bit range emit
   `.w`-sized indexes (e.g., `4(a0,d1.w*8)`) for smaller operands
 
 Constant indexes remain direct offsets. Unsupported strides and byte indexing remain
@@ -2102,7 +2102,7 @@ Generates (68020):
 move.b 4(a0,d1.l*sizeof(Enemy)),d0  ; Offset folded directly
 ```
 
-##### 32-Bit Multiply/Divide/Modulo (Phase 4)
+##### 32-Bit Multiply/Divide/Modulo
 
 On `--cpu 68020`, `*`, `/`, `%` operators on `int`/`long` operands now natively
 use `muls.l` (multiply) or `divsl.l` (divide/modulo):
@@ -2126,7 +2126,7 @@ code math:
 
 This is a genuine capability upgrade, not just a speed optimization.
 
-##### Unsigned Multiply/Divide/Modulo (Phase 5.1)
+##### Unsigned Multiply/Divide/Modulo
 
 The unsigned instruction forms are emitted when every non-literal operand is a
 local or parameter declared `u8`/`u16`/`u32`/`UBYTE`/`UWORD`/`ULONG`, and at
@@ -2173,7 +2173,7 @@ negative value is never reinterpreted as a large unsigned number. See
 `examples/cpu68020_unsigned_muldiv.has` and
 [OPERATORS.md](OPERATORS.md#unsigned-multiplydividemodulo).
 
-##### Sign Extension Optimization (Phase 4)
+##### Sign Extension Optimization
 
 On `--cpu 68020`, signed byte-to-long sign extension uses the single-instruction
 `extb.l` instead of the 68000 two-instruction `ext.w`+`ext.l` sequence:
@@ -2189,7 +2189,7 @@ code signed_ops:
 The same signed-byte code compiles successfully on both targets; only the
 instruction count differs.
 
-##### Emitted-Code Efficiency (Phase 6)
+##### Emitted-Code Efficiency
 
 The compiler also applies these size, indexing, and alignment improvements:
 
@@ -2217,7 +2217,7 @@ status and validation details.
 
 - Do **not** assemble 68020 output with `-m68000`; scaled instructions are not valid
   for 68000/68010 hardware
-- Memory-indirect addressing remains deferred
+- Memory-indirect addressing is not supported
 - For programs within the 68000 target's supported operand ranges, these
   optimizations preserve program behavior; 68020-only instructions require a
   68020-or-newer CPU

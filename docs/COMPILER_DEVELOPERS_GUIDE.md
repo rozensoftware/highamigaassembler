@@ -205,9 +205,9 @@ Other verified target differences include 68020 long multiply/divide forms,
 `extb.l` sign extension, long branches when a branch exceeds the word range,
 and preferred four-byte alignment for long/pointer data labels. Branch
 shortening to `.s` is target-neutral. Signed and unsigned multiply/divide
-behavior, range diagnostics, and implementation phase status are described in
-the [operator reference](OPERATORS.md) and
-[68020 implementation plan](CPU_68020_IMPLEMENTATION_PLAN.md).
+behavior and range diagnostics are described in the
+[operator reference](OPERATORS.md) and
+[68020 support reference](CPU_68020_IMPLEMENTATION_PLAN.md).
 
 ### Array and pointer access invariants
 

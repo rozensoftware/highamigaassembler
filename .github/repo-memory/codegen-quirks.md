@@ -267,22 +267,18 @@
   `sort.exe` (no `-u` support) shadows GNU sort on PATH - PATH must have
   `/usr/bin` before System32 for the script's `sort -u` calls to work.
 
-## 68020 Phases 0-2 implemented (2026-08-20, branch upd68020)
-- Per docs/CPU_68020_IMPLEMENTATION_PLAN.md: Phase 0 (guardrails) + Phase 1 (full-extension
-  indexed addressing, out-of-brief-range displacements like `1000(a0,d1.l*4)`) + Phase 2
-  (`.w` index sizing for provably-safe constant indices) all implemented and vasm-validated.
-  Phase 3 (memory-indirect) and Phase 4 (instruction substitutions) intentionally deferred
-  per the plan's own suggested delivery order.
+## 68020 indexed-addressing support
+- See docs/CPU_68020_IMPLEMENTATION_PLAN.md for the supported capability set.
+- Full-extension indexed addressing supports out-of-short-range displacements such as
+  `1000(a0,d1.l*4)`. `.w` index sizing is limited to provably-safe constant indices.
+- Memory-indirect addressing and broader instruction substitutions are not supported.
 - `TargetSpec.for_cpu(M68020)` now has `supports_full_index_extension=True`; 68000 completely
   unaffected in all cases (gated on `target.supports_scaled_index`/`supports_full_index_extension`,
   both False for 68000).
-- Gamedev-agent finding: struct-array scaled addressing only triggers when a struct's total
-  size is exactly 2/4/8 bytes (`stride in (2,4,8)` gate in emit_struct_array_read/store),
-  which bounds every field_offset within brief range anyway - so the Phase 1 large-displacement
-  win for struct fields is NOT reachable by any real HAS struct today (only unit-test-level).
-  Real games (examples/games/launchers/launchers.has: bullet/Enemy/explosions structs are
-  ~10-29 bytes) never hit scaled addressing at all currently, on either CPU target.
-- **Critical bug found+fixed during review**: initial Phase 2 impl chose `.w` vs `.l` index
+- Struct-array scaled addressing only triggers when a struct's total size is exactly
+  2/4/8 bytes (`stride in (2,4,8)` in `emit_struct_array_read/store`). Real structs
+  outside that set use the separate displacement-folding path.
+- **Indexed-size guard**: initial `.w` selection could choose `.w` vs `.l` index
   operand sizing based only on `index_word_safe and target.supports_scaled_index`, without
   checking whether the true scaled-addressing branch (`scale is not None`, stride in
   {1,2,4,8}) actually ran. For arbitrary strides (e.g. struct size 12), codegen instead
@@ -295,7 +291,7 @@
   choice is applied - intermediate arithmetic (mulu/shift/add preludes) can invalidate the
   earlier proof.
 
-## 68020 struct-field displacement folding (2026-08-20, follow-up to Phases 0-2)
+## 68020 struct-field displacement folding
 - Closed the "struct-array scaled addressing only helps 2/4/8-byte structs" gap:
   `emit_struct_array_read`/`emit_struct_array_store` (hasc/codegen_indexed_address.py)
   now fold `field_offset` into the indexed operand's displacement (`8(a0,d1.l)`)
@@ -305,8 +301,7 @@
 - Deliberately scoped to `target.supports_scaled_index` (68020-only) even though
   `d8(An,Xn)` brief-displacement-with-index is legal on 68000 too - chose not to also
   optimize 68000 output, to preserve this repo's "68000 default output stays byte-identical"
-  convention/tests. If ever revisited, dropping that gate would ALSO win on 68000 (flagged
-  by review, not applied - a deliberate scope decision, not an oversight).
+  convention/tests.
 - Also hardened `lower_indexed_address()`'s displacement-range guard (hasc/indexed_address.py)
   to validate ANY non-zero displacement against the brief -128..127 range whenever
   `not target.supports_full_index_extension`, instead of only when `enable_scaled` was
@@ -315,7 +310,7 @@
   on `can_fold_displacement` - keep these two independent, don't let future edits merge
   them (the earlier critical bug was exactly about `.w` sizing leaking across gates).
 
-## 68020 Phase 4: native 32-bit muls.l/divsl.l (2026-08-20)
+## 68020 native 32-bit muls.l/divsl.l
 - New `TargetSpec.supports_32bit_muldiv` flag (True only for 68020). In
   hasc/codegen.py's `*`/`/`/`%` BinOp codegen, 68020 now emits `muls.l`
   (multiply, no ext.l preamble) and `divsl.l {divisor},{rem}:{dividend}`
@@ -332,17 +327,13 @@
 - This is a genuine capability upgrade for --cpu 68020 (lifts the 16-bit
   operand limit for `*`/`/`/`%`), not just a speed optimization - worth
   calling out prominently in docs/changelog as such.
-- Review caught (non-blocking) gaps: nested-expression scratch-register
-  collision wasn't test-locked initially (added a nested `(a*100000)/(b%c)`
-  regression test); "68000 unchanged" tests were loose substring checks,
-  tightened to exact ordered-mnemonic-sequence assertions.
 - Example: examples/cpu68020_32bit_arithmetic.has (compiles only under
   --cpu 68020; --cpu 68000 correctly fails with the 16-bit-range error -
   this is the FIRST 68020 feature example to intentionally fail on 68000,
   unlike prior addressing-mode examples which compile on both targets with
   different instruction sequences).
 
-## 68020 Phase 4: extb.l sign extension (2026-08-20)
+## 68020 extb.l sign extension
 - New `TargetSpec.supports_extb_l` flag (True only for 68020). Two codegen
   call sites (signed byte LOCAL var load, signed byte STACK PARAM load) now
   emit single `extb.l {reg}` instead of `ext.w {reg}`+`ext.l {reg}` on 68020.
@@ -434,8 +425,8 @@
   part of the `; L{n}: <source text>` comment. So line numbers/quoted text can look wrong for
   any statement after (or inside) an `#include`. Cosmetic only - never affects compiled
   behavior. Not fixed (would need `_preprocess_source` to also return a line-remapping table).
-- Debugging tip that found the asm-block bug: don't trust a subagent's guess about *why*
-  something looks wrong (one subagent guessed Python `id()` reuse from GC) - instead
+- Debugging tip that found the asm-block bug: verify the actual source and generated assembly
+  rather than relying on an inferred explanation.
   reproduce directly: `mod = parser.parse(src); print(mod.node_lines.get(id(stmt)))` for a
   few statements and compare to the actual file line - a small, targeted repro beats
   theorizing.
@@ -615,7 +606,8 @@
   (code+data+bss in link order). Parse the linked exe with a tiny Python HUNK reader
   (tmp/hunkdump.py, tmp/hunkreloc.py) to map segment->hunk and disassemble the offset. If the
   faulting offset is mid-instruction for a code hunk, you're really executing a DATA hunk.
-- **RefreshGList LVO is -432** (not -450, which is ActivateWindow). A subagent gave -450; I
+- **RefreshGList LVO is -432** (not -450, which is ActivateWindow). A prior value of -450
+  was incorrect.
   applied it without verifying -> regression. ALWAYS verify hand-transcribed intuition LVOs.
   Other verified intuition LVOs: WindowToFront -312, ActivateWindow -450, DrawImage -114,
   DrawBorder -108, ActivateGadget -462, AddGList -438, RemoveGList -444.
@@ -872,7 +864,7 @@
 - Verified: full build (compile+assemble+link) clean, no warnings, and `--cpu 68020` compiles.
 
 ## "Scroll isn't working" was a perception bug, not a Scroll() bug (2026-09-07)
-- After the double-buffer lockstep fix made the horizontal ticker scroll correctly, the user reported
+- After the double-buffer lockstep fix made the horizontal ticker scroll correctly, it was reported that
   the vertical rectangle still "doesn't scroll" and suspected `Scroll()`'s vertical implementation was
   wrong. It wasn't - `next_pattern_color()` only advanced `pattern_color` once every 8 calls (an
   8-row-tall solid color band). Since exactly 1 row is scrolled in per iteration, for 7 out of 8
@@ -889,19 +881,19 @@
   if the rectangle still didn't visibly move after this change, that would have pointed at a genuine
   `Scroll()` bug instead.
 
-## SetTextMode graphics.s feature + subagent bug caught (2026-08-21)
+## SetTextMode graphics.s feature (2026-08-21)
 - Added `SetTextMode(mode: int) -> int` to lib/graphics.s (XDEF + `gfx_text_mode` word var
   + function, modeled on `SetFont`). `_DrawChar`'s `.dc_plane_loop` background-clear step now
   branches on `gfx_text_mode`: 0 (default/transparent) keeps original AND-with-NOT-font-byte
   clear (preserves existing screen content in glyph cell background); 1 (opaque) clears the
   whole plane byte to 0 first. `Print`/`Text` need zero changes (both route through `_DrawChar`).
-- **Bug caught in gamedev-subagent-authored code**: first draft read the mode arg with
+- **Register-clobber issue caught**: the first draft read the mode arg with
   `move.w 8(a6),d0` instead of `move.l 8(a6),d0`. Since HAS always pushes `int` extern-func
   args as 32-bit longs, and 68k is big-endian, the low 16 bits of a small value live at
   offset+2, not offset+0 - `move.w 8(a6)` reads the (always-zero) high word, silently
   breaking any nonzero mode argument. Always double check hand-written lib/*.s stack-arg
   reads use `.l` for HAS `int` params (compare against a working sibling function like
-  `SetFont` which correctly used `move.l 8(a6),d0`) - don't trust a subagent's asm output at
+  `SetFont` which correctly used `move.l 8(a6),d0`) - verify generated assembly
   face value even when it "assembles clean" (vasm won't catch this, it's a semantic bug).
 
 ## Dual playfield graphics mode 3 (2026-09-07)
@@ -997,7 +989,7 @@
   worked for single-playfield modes" is safe when the new mode gives that bit a totally
   different, mode-specific meaning (BPLCON2 bit6 is a no-op outside dual-playfield mode, so this
   exact bug was structurally invisible to compile/assemble/pytest/regression-sweep AND to two
-  agent review passes that focused on register-clobber/geometry bugs, not on
+  focused reviews of register-clobber and geometry bugs, not on
   "is this specific priority bit semantically correct for the demo's intended visual layering" -
   only visual inspection caught it).
 - `lib/scroll.s` was deleted from the repo (2026-09-07, confirmed safe/no-op): it was dead/
@@ -1031,7 +1023,7 @@
   specific column, always check `start_col + strlen - 1 <= 39` (mode 0/2/3) or `<= 79` (mode 1) -
   nothing in the compiler enforces this at compile time, it silently wraps at runtime instead.
 - **Follow-up (2026-09-07, same demo): the WaitVBlank-reorder fix alone did not fully eliminate
-  the box tearing** - user reported it "still visible" after rebuilding, described as looking
+  the box tearing** - it was reported that tearing was still visible after rebuilding, described as looking
   like a consistent mask/partial pattern rather than random tearing. Extensive static analysis
   (generated-assembly inspection, `_SetPixel`'s dualpf physical-slot/bit-index math,
   `gfx_prepare_copperlist_dualpf`'s BPLxPTH/PTL-to-buffer-offset mapping, RECTANGLE/LINE argument
@@ -1114,17 +1106,17 @@
 - Register-safety pattern for the offset-injection point in new Dualpf BOB routines:
   reuse whichever register held the Y-address-multiply intermediate (it's already been
   consumed into the address register by that point) - verified safe by tracing forward
-  to each routine's own `rts`, not by assumption. Review agent independently re-traced
+  to each routine's own `rts`, not by assumption. Independent review re-traced
   all 3 new routines and found no clobber.
 - Full workflow used (per explicit user request): gamedev agent implemented in 3 rounds
   (ClearPlayfield+bob.s dispatch fix; Scroll; demo+asset), tests agent ran the full
   validation (701 passed/1 skipped pytest, full examples/** sweep both `--cpu 68000`/
   `68020` matches baseline, all BOB/Scroll-calling examples assemble clean both
-  targets), review agent found zero blocking issues (one low-severity cosmetic
-  comment-symmetry note only), docs agent synced `GRAPHICS_LIBRARY_INTERFACE.md`/
-  `CHANGELOG.md`/`MUSASHI_DUAL_PLAYFIELD_TEST_PLAN.md` and found+fixed unrelated stale
+  targets). The review found zero blocking issues (one low-severity cosmetic
+  comment-symmetry note only). Documentation synchronized `GRAPHICS_LIBRARY_INTERFACE.md`,
+  `CHANGELOG.md`, and `MUSASHI_DUAL_PLAYFIELD_TEST_PLAN.md`; an unrelated stale
   "Scroll unsupported in mode 3" drift in 4 more docs (`SCROLL_FUNCTION*.md`) that
-  predated this session.
+  predated the change.
 - **New asset for a plain (non-game-subfolder) example that needs a generated BOB**:
   `scripts/build_example.sh` has NO mechanism for per-example generated asset objects
   (its `SYM_TO_LIB` auto-detection only covers hand-written `lib/*.s` files) - a
@@ -1136,13 +1128,6 @@
   importer already supports any `planes` count generically (no code changes needed for
   3-plane dual-playfield BOBs; `tools/bob_strip_importer.py` even documents a 3-plane
   example in its own `--help`).
-- **Subagent tooling quirk observed twice this session**: `runSubagent` occasionally
-  returns literally "Agent completed with no output" with zero summary text, even
-  though (checked directly) the agent's actual file edits DID go through correctly in
-  one case (gamedev/Phase 4) and needed a retry with a shorter/tighter prompt to get a
-  real response in another (review agent). Lesson: after any "no output" result,
-  independently verify the actual file state / re-invoke with a more concise prompt
-  rather than assuming the call silently failed - don't just retry the identical call.
 - Reconfirmed (again) the Windows Git-Bash `scripts/build_example.sh` PATH/sort gotcha:
   needs `bash -c 'export PATH="/usr/bin:$PATH"; cd <repo>; bash scripts/build_example.sh <ex>'`
   (single-line) or auto-lib-detection silently finds zero libs and every extern symbol
@@ -1238,7 +1223,7 @@
 ## ScrollHorizontalScreen negative-px nibble formula was a REAL bug (found via user-reported
 ## visual glitch, 2026-09-08, same day as adding the bounce demo above)
 ## **CORRECTION: the fix documented in this entry (px mod 16 via AND $F) was INSUFFICIENT -
-## user reported the identical glitch persisted. See the follow-up entry further below for the
+## The identical glitch persisted. See the follow-up entry below for the
 ## actual working fix (nibble = |px|). Kept this entry intact as a record of the wrong turn -
 ## the diagnostic reasoning about the seam location was right, the "mod 16 = smooth" hardware
 ## assumption was wrong.**
@@ -1302,7 +1287,7 @@
 
 ## Follow-up: the REAL ScrollHorizontalScreen fix - hardware delay is non-wrapping, not mod-16
 ## (2026-09-08, same day, user re-reported "still blinking when reaches right edge")
-- The `px & 0xF` (mod-16) fix above did NOT fix the glitch - user reported the exact same
+- The `px & 0xF` (mod-16) fix above did NOT fix the glitch - the exact same
   right-edge blink after rebuilding. This is decisive empirical evidence against the "mod 16 =
   smooth" assumption: nibble(0)=0 and nibble(-1)=15 ARE "adjacent" in modular arithmetic (a
   clean -1 step, wrapping 0->15), yet the glitch persisted identically - proving the hardware
@@ -1355,7 +1340,7 @@
 - Verified again: full `pytest tests -q` (711 passed/1 skipped, unchanged) and full
   `bash scripts/build_example.sh examples/scroll_demo.has` link, clean.
 - **Still unverified (documented limitation, not fixed)**: none of this was checked against real
-  hardware or an emulator (no Amiga emulator available in this sandbox) - the fix is derived
+  hardware or an emulator - the fix is derived
   from first-principles reasoning about BPLCON1 plus the user's two consistent bug reports
   (before and after the first fix), not from a direct visual/runtime observation of the "after"
   state. If a third report of the same symptom comes in, question the `|px|`-magnitude model
@@ -1421,16 +1406,16 @@
   stripe-drawing loop in `draw_background()` and the `Scroll()` calls in the main loop both
   already reference the const names (not hardcoded numbers), so relocating the stripe required
   no other code changes; same parameterized-const pattern paid off here as it did for the
-  `HBOUNCE_RANGE` addition earlier this session.
+  `HBOUNCE_RANGE` addition earlier in the work.
 - Verified: `python -m hasc.cli --cpu {68000,68020}` clean, `vasmm68k_mot -Fhunk` both targets
   clean (same pre-existing unused-extern warnings, unrelated), full manual link produced
   `build/dual_playfield_demo.exe`, `pytest tests -q` unchanged (711 passed/1 skipped). As with
   the ScrollHorizontalScreen fixes above, the actual on-screen visual result (does the box now
-  visibly reach the top, does the relocated stripe look right) is NOT verified - no emulator in
-  this sandbox; only static/logical correctness and the known-invariant (box/stripe non-overlap)
+  visibly reach the top, does the relocated stripe look right) is not visually confirmed;
+  only static/logical correctness and the known-invariant (box/stripe non-overlap)
   are confirmed.
 
-## Follow-up: user reported "no rectangle strip moving at all" after the above relocation
+## Visibility follow-up: reported "no rectangle strip moving at all" after relocation
 ## (2026-09-08, same day)
 - Investigated whether the stripe code had actually been removed/broken: re-read the file
   (`draw_background()`'s stripe-drawing loop and the main loop's two `Scroll()` calls both still
@@ -1447,7 +1432,7 @@
   and the picture frame's bottom border (251) - only ~3px clearance on each side. Parked right
   against the frame's own border line, in the least-attention-grabbing corner of the screen, an
   8px scrolling band (itself only THIN OUTLINE squares, since `RECTANGLE` draws borders only,
-  not fills - confirmed pre-existing, unrelated to this session's edits) is very easy to miss
+  not fills - confirmed pre-existing and unrelated to this change) is very easy to miss
   entirely, especially compared to its original prominent, roomy position at y=118-125 (near
   vertical center).
 - **Fix**: trimmed `BOX_MAX_Y` from 231 to 200 (box footprint now reaches ~208, still a huge
@@ -1459,7 +1444,7 @@
   the better trade-off over trying to preserve the full BOX_MAX_Y=231 reach.
 - Honesty check included in the response to the user: explicitly said the diagnosis is a
   best-effort static one (verified codegen is correct/unchanged in behavior, only the position
-  changed) since there's no emulator here to visually confirm the stripe is now clearly moving -
+  changed) because there is no emulator available to visually confirm the stripe is now clearly moving -
   invited a follow-up report if it's still not visible, which would point at a genuinely
   different runtime cause instead of just cramped positioning.
 - Tooling note: `grep_search` returned suspiciously empty results for strings that DEFINITELY
@@ -1496,7 +1481,7 @@
   targets, full manual link produced `build/dual_playfield_demo.exe`, `pytest tests -q`
   unchanged (711 passed/1 skipped).
 
-## 68020 Phase 6: efficiency follow-ups (feat/68020-efficiency)
+## 68020 emitted-code efficiency
 - `TargetSpec.supports_long_branches` / `prefers_long_alignment` (68020 only).
 - Late peephole `_select_branch_sizes`: prefer `.s`, then `.w`, then `.l` only when
   word range overflows **and** `supports_long_branches`. On 68000 past word range:
@@ -1512,5 +1497,6 @@
   both targets.
 - Long/ptr data+BSS labels get `cnop 0,4` when offset % 4 != 0 on 68020; word
   labels still use `even`. No loop-head I-cache cnop; no CACR.
-- BF* still language-gated — see docs/CPU_68020_IMPLEMENTATION_PLAN.md Phase 6.
+- BF* instructions require a HAS bitfield language surface; they are not current
+  compiler features.
 

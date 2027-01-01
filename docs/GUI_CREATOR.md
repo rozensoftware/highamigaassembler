@@ -278,13 +278,3 @@ buffers all stay in fast RAM.
 
 ActionIDs are **never recycled** when a control is deleted, so IDs stay stable across
 regeneration and hand-written handler bodies keep referring to the right widget.
-
----
-
-## 5. Implementation phases
-
-| Phase | Deliverable | Where |
-| --- | --- | --- |
-| 1 — Data architecture & basic GUI | `MetadataManager`, `WindowSpec`, `Control`; `DEFINE_WINDOW` + labels | [guicreator/model.py](../guicreator/model.py) |
-| 2 — Interactivity & event handling | Button + EditBox, mandatory `ActionID` counter, `HANDLE_ACTION` emission | [guicreator/hasmeta.py](../guicreator/hasmeta.py) |
-| 3 — Finalisation | `.hasmeta` export, `.has` skeleton, technical commentary | [guicreator/has_export.py](../guicreator/has_export.py), this document |

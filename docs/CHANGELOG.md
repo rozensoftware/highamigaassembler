@@ -485,9 +485,8 @@ All notable changes to the HAS (High Assembler) project will be documented in th
   that exceed the word range lower to `BRA.L`/`Bcc.L`, and `long`/`ptr` data
   labels prefer 4-byte alignment via `cnop 0,4`. Both CPUs now select `.s`
   branches when the displacement fits. Bitfield ISA lowering and CACR /
-  loop I-cache padding remain out of scope (see
-  [CPU_68020_IMPLEMENTATION_PLAN.md](CPU_68020_IMPLEMENTATION_PLAN.md)
-  Phase 6).
+  loop I-cache padding remain out of scope; see
+  [68020 support reference](CPU_68020_IMPLEMENTATION_PLAN.md).
 - **Live-induction `for` + `dbra`:** constant-bound `for i = start to end [by step]`
   loops that **read** `i` (but do not assign to it, take `&i`, call out, or name `i`
   in asm) now emit `dbra` on `d7` with the induction value kept in a high Dn,
@@ -900,7 +899,7 @@ All notable changes to the HAS (High Assembler) project will be documented in th
 ### Breaking Changes
 
 - **Unsigned `*`, `/` and `%` now use unsigned instruction lowering**
-  (Phase 5.1 of [CPU_68020_IMPLEMENTATION_PLAN.md](CPU_68020_IMPLEMENTATION_PLAN.md)).
+  ([68020 support reference](CPU_68020_IMPLEMENTATION_PLAN.md)).
   The unsigned path is selected only when every non-literal operand of `*`, `/`
   or `%` is a local or parameter whose declared type is one of
   `u8`/`u16`/`u32`/`UBYTE`/`UWORD`/`ULONG`, and at least one operand is such a
@@ -1245,43 +1244,20 @@ All notable changes to the HAS (High Assembler) project will be documented in th
     and `-m68020` for scaled output. Memory-indirect, `.w` index, and unrelated
     68020 instruction optimizations remain deferred.
 
-- **Full-extension indexed addressing for `--cpu 68020`** (Phase 1 of
-  `docs/CPU_68020_IMPLEMENTATION_PLAN.md`):
-  - `lower_indexed_address()` now emits scaled indexed operands with
-    displacements outside the previous -128..127 "brief" range (e.g.
-    `1000(a0,d1.l*4)`) when the target CPU supports full-extension addressing,
-    instead of raising an error or falling back to explicit shift/add
-    arithmetic. `TargetSpec.for_cpu(M68020)` sets
-    `supports_full_index_extension=True`; `--cpu 68000` is unaffected and
-    continues to reject out-of-range displacements the same way as before.
-  - Applies to dynamic array/pointer indexing and struct-array field access
-    in `hasc/codegen_indexed_address.py`. The `--cpu 68000` default output
-    path is unchanged (verified byte-identical against prior committed output).
-  - Reachable today for dynamic array/pointer indexing with large per-element
-    strides; see `examples/cpu68020_dynamic_large_index.has`. Struct-array
-    field access also folds into this path, but scaled struct addressing is
-    only enabled when a struct's total size is exactly 2, 4, or 8 bytes, so no
-    real HAS struct layout can currently exceed the brief-range displacement
-    for that case (see `examples/cpu68020_struct_array_indexing.has`); the
-    out-of-range struct-field path is covered only by direct unit tests of the
-    lowering helper.
+- **Full-extension indexed addressing for `--cpu 68020`**:
+  - Dynamic arrays, pointers, and supported struct-array accesses can use
+    scaled indexes with displacements outside the short 68020 operand range.
+  - The default `--cpu 68000` output is unchanged.
 
-- **`.w` index selection via conservative range analysis for `--cpu 68020`**
-  (Phase 2 of `docs/CPU_68020_IMPLEMENTATION_PLAN.md`):
-  - Added `index_fits_word_range()` in `hasc/indexed_address.py`, which
-    returns `True` only when an index expression is a compile-time constant
-    within the signed 16-bit range (-32768..32767).
-  - When true and the target supports scaled indexing (68020 only),
-    `lower_indexed_address()` emits a `.w`-sized index register (e.g.
-    `4(a0,d1.w*8)`) instead of the previous always-`.l` operand (e.g.
-    `4(a0,d1.l*8)`), producing a smaller/faster operand on 68020.
-  - Applied at four call sites in `hasc/codegen_indexed_address.py`: struct-array
-    member read and store, array store, and typed-pointer store, wherever a raw
-    constant index reaches the indexed-address lowering helper. Typed-pointer
-    reads and address-of paths are intentionally excluded (scope decision;
-    those paths already constant-fold differently).
-  - `--cpu 68000` output is completely unaffected: the `.w` gate requires
-    `TargetSpec.supports_scaled_index`, which is only set for 68020.
+- **`.w` index selection for `--cpu 68020`**:
+  - Compile-time constant indexes in the signed 16-bit range emit `.w`-sized
+    index operands where supported, producing smaller 68020 instructions.
+  - Dynamic or uncertain indexes retain `.l` sizing.
+
+- **Struct field displacement folding for `--cpu 68020`**:
+  - Supported struct-array field accesses fold the field displacement into the
+    indexed operand instead of emitting an additional arithmetic instruction.
+  - The default `--cpu 68000` output is unchanged.
 
 - **Struct field displacement folding for arbitrary strides on `--cpu 68020`**:
   - `emit_struct_array_read()` and `emit_struct_array_store()` in
@@ -1289,9 +1265,8 @@ All notable changes to the HAS (High Assembler) project will be documented in th
     `field_offset` directly into the indexed-addressing operand's
     displacement (e.g. `8(a0,d1.l)`) instead of emitting a separate
     `add.l #8,d1`-style instruction, for struct sizes outside the `{2, 4, 8}`
-    scaled-addressing set. This closes part of the gap noted in Phase 1
-    above, where struct-array addressing only benefited structs of exactly
-    2, 4, or 8 bytes: real-world structs such as the 10-, 11-, and 29-byte
+    scaled-addressing set. Struct-array addressing now supports field offsets
+    beyond the 2-, 4-, and 8-byte scaled-addressing set: real-world structs such as the 10-, 11-, and 29-byte
     `explosions`, `Enemy`, and `bullet` structs in
     `examples/games/launchers/launchers.has` now save one instruction per
     struct-field access on 68020.
@@ -1306,8 +1281,7 @@ All notable changes to the HAS (High Assembler) project will be documented in th
     full-extension support. This is a correctness guard and does not change
     behavior for existing callers.
 
-- **Native 32-bit `muls.l`/`divsl.l` for `*`, `/`, `%` on `--cpu 68020`** (Phase 4
-  of `docs/CPU_68020_IMPLEMENTATION_PLAN.md`):
+- **Native 32-bit `muls.l`/`divsl.l` for `*`, `/`, `%` on `--cpu 68020`**:
   - `TargetSpec.supports_32bit_muldiv` (`hasc/target.py`) is `True` only for
     `--cpu 68020`. When set, `*`/`/`/`%` on `int`/`long` operands in
     `hasc/codegen.py` now emit a single `muls.l` (multiply) or `divsl.l`
@@ -1327,8 +1301,7 @@ All notable changes to the HAS (High Assembler) project will be documented in th
   - Division/modulo by a constant `0` remains a compile-time error on both
     targets. See `tests/test_codegen_68020_arithmetic.py`.
 
-- **Native `extb.l` for signed byte-to-long sign extension on `--cpu 68020`**
-  (Phase 4 of `docs/CPU_68020_IMPLEMENTATION_PLAN.md`):
+- **Native `extb.l` for signed byte-to-long sign extension on `--cpu 68020`**:
   - `TargetSpec.supports_extb_l` (`hasc/target.py`) is `True` only for
     `--cpu 68020`. When set, the two codegen call sites in `hasc/codegen.py`
     that sign-extend a signed `byte` local variable load and a signed
